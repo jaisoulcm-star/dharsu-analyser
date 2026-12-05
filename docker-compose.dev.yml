@@ -64,6 +64,8 @@ services:
       dockerfile: apps/dashboard/Dockerfile
       args:
         NEXT_PUBLIC_API_URL: http://localhost:4000
+    environment:
+      SENTINEL_API_INTERNAL_URL: http://api:4000
     depends_on:
       - api
     ports:
