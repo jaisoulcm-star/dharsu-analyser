@@ -7,6 +7,7 @@ COPY pnpm-lock.yaml ./
 # Install after copying the workspace package. Copying source after pnpm install
 # can replace the package-level node_modules symlinks, leaving Next unavailable.
 RUN pnpm install --frozen-lockfile
+ENV NEXT_STANDALONE=1
 RUN pnpm --filter @sentinel/dashboard build
 
 FROM node:24-alpine
