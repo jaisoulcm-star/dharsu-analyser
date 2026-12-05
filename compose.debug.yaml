@@ -1,0 +1,6 @@
+services:
+  sentinelaimain:
+    image: sentinelaimain
+    build:
+      context: .
+      dockerfile: ./Dockerfile

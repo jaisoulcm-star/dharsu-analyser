@@ -1,0 +1,317 @@
+{{- if .Values.observability.stack.enabled }}
+{{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+{{- $full := include "sentinel-ai.fullname" . }}
+{{- $svcNs := .Release.Namespace }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: {{ .Values.observability.stack.prometheus.scrapeInterval | default "10s" }}
+      evaluation_interval: 15s
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ["alertmanager.{{ $monNs }}.svc.cluster.local:9093"]
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.{{ $monNs }}.svc.cluster.local:8080"]
+
+      - job_name: sentinel-api
+        metrics_path: /metrics
+        static_configs:
+          - targets: ["{{ $full }}-api.{{ $svcNs }}.svc.cluster.local:4000"]
+            labels:
+              service: sentinel-api
+              namespace: {{ $svcNs }}
+
+      - job_name: sentinel-analyzer
+        metrics_path: /metrics
+        static_configs:
+          - targets: ["{{ $full }}-analyzer.{{ $svcNs }}.svc.cluster.local:8001"]
+            labels:
+              service: sentinel-analyzer
+              namespace: {{ $svcNs }}
+
+      - job_name: otel-collector
+        static_configs:
+          - targets: ["otel-collector.{{ $monNs }}.svc.cluster.local:8889", "otel-collector.{{ $monNs }}.svc.cluster.local:8888"]
+
+      - job_name: loki-tempo
+        static_configs:
+          - targets: ["loki.{{ $monNs }}.svc.cluster.local:3100", "tempo.{{ $monNs }}.svc.cluster.local:3200"]
+
+      - job_name: kubernetes-nodes-cadvisor
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+
+      - job_name: kubernetes-nodes-kubelet
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics
+
+      - job_name: kubernetes-nodes-resource
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics/resource
+
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                {{- range .Values.rbac.allowedNamespaces }}
+                - {{ . | quote }}
+                {{- end }}
+                - {{ $svcNs | quote }}
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            separator: ";"
+            regex: ([^;]+);(\d+)
+            replacement: ${1}:${2}
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: replace
+            regex: (.+)
+            target_label: service
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  sentinel-alerts.yml: |
+    groups:
+      - name: sentinel-applications
+        rules:
+          - alert: SentinelServiceDown
+            expr: service_up == 0
+            for: 20s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Service {{ "{{ $labels.service }}" }} reported service_up=0"
+              description: "Application failMode or health state is degraded in namespace {{ "{{ $labels.namespace }}" }}."
+
+          - alert: SentinelHighHttpErrorRate
+            expr: |
+              100 * sum by (service, namespace) (rate(http_request_errors_total[2m]))
+              / clamp_min(sum by (service, namespace) (rate(http_requests_total{route!="/health"}[2m])), 0.001) > 10
+            for: 20s
+            labels:
+              severity: critical
+            annotations:
+              summary: "High HTTP 5xx error rate on {{ "{{ $labels.service }}" }}"
+              description: "HTTP 5xx error rate exceeded 10% over the last 2m for {{ "{{ $labels.service }}" }}."
+
+          - alert: SentinelHighP95Latency
+            expr: |
+              1000 * histogram_quantile(0.95, sum by (service, namespace, le) (rate(http_request_duration_seconds_bucket{route!="/health"}[2m]))) > 1000
+            for: 30s
+            labels:
+              severity: high
+            annotations:
+              summary: "High p95 latency on {{ "{{ $labels.service }}" }}"
+              description: "Observed p95 HTTP latency exceeded 1000ms for {{ "{{ $labels.service }}" }}."
+
+      - name: sentinel-kubernetes
+        rules:
+          - alert: SentinelDeploymentUnavailable
+            expr: |
+              (kube_deployment_spec_replicas{namespace=~"demo|staging"} - kube_deployment_status_replicas_available{namespace=~"demo|staging"}) > 0
+              or kube_deployment_spec_replicas{namespace=~"demo|staging"} == 0
+            for: 20s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Deployment {{ "{{ $labels.deployment }}" }} has unavailable or zero replicas"
+              description: "Desired vs available replicas mismatch in namespace {{ "{{ $labels.namespace }}" }} for deployment {{ "{{ $labels.deployment }}" }}."
+
+          - alert: SentinelPodCrashLooping
+            expr: increase(kube_pod_container_status_restarts_total{namespace=~"demo|staging"}[10m]) >= 2
+            for: 15s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Pod {{ "{{ $labels.pod }}" }} is restarting repeatedly"
+              description: "Container restarts increased by >=2 in 10m in namespace {{ "{{ $labels.namespace }}" }}."
+
+          - alert: SentinelClusterMemoryHigh
+            expr: 100 * sum(node_memory_working_set_bytes) / sum(kube_node_status_allocatable{resource="memory"}) > 85
+            for: 2m
+            labels:
+              severity: high
+            annotations:
+              summary: "Kubernetes node memory working set exceeded 85%"
+              description: "Cluster memory working set usage is above 85% of machine memory."
+{{- if .Values.observability.stack.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.observability.stack.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.observability.stack.persistence.prometheusSize | default "2Gi" }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: prometheus }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: prometheus }
+    spec:
+      serviceAccountName: {{ $full }}-prometheus
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: "{{ .Values.observability.stack.prometheus.image.repository }}:{{ .Values.observability.stack.prometheus.image.tag }}"
+          imagePullPolicy: {{ .Values.observability.stack.prometheus.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time={{ .Values.observability.stack.retention | default "24h" }}
+            - --storage.tsdb.retention.size={{ .Values.observability.stack.prometheus.retentionSize | default "512MB" }}
+            - --web.enable-lifecycle
+          ports:
+            - { name: web, containerPort: 9090 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus/prometheus.yml, subPath: prometheus.yml }
+            - { name: rules, mountPath: /etc/prometheus/rules }
+            - { name: data, mountPath: /prometheus }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: web }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: web }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources: {{- toYaml .Values.observability.stack.prometheus.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: { name: prometheus-config }
+        - name: rules
+          configMap: { name: prometheus-rules }
+        - name: data
+          {{- if .Values.observability.stack.persistence.enabled }}
+          persistentVolumeClaim: { claimName: prometheus-data }
+          {{- else }}
+          emptyDir: { sizeLimit: 1Gi }
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+spec:
+  type: {{ .Values.observability.stack.prometheus.service.type | default "NodePort" }}
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: prometheus }
+  ports:
+    - name: web
+      port: {{ .Values.observability.stack.prometheus.service.port | default 9090 }}
+      targetPort: web
+      {{- if eq (.Values.observability.stack.prometheus.service.type | default "NodePort") "NodePort" }}
+      nodePort: {{ .Values.observability.stack.prometheus.service.nodePort | default 30090 }}
+      {{- end }}
+{{- end }}
+

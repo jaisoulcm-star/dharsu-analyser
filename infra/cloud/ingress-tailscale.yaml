@@ -1,0 +1,33 @@
+# Private-cluster webhook/dashboard HTTPS via Tailscale Funnel (adapted from OpsGentic).
+# Allows external SigNoz/Prometheus alert webhooks to reach Sentinel API without
+# exposing public load balancer IPs or firewall ports.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-tailscale-webhook
+  namespace: sentinel-system
+  annotations:
+    tailscale.com/funnel: "true"
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - sentinel-ai
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel-sentinel-ai-api
+                port:
+                  number: 4000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sentinel-sentinel-ai-dashboard
+                port:
+                  number: 3000
+

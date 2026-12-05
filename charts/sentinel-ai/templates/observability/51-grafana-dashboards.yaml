@@ -1,0 +1,211 @@
+{{- if .Values.observability.stack.enabled }}
+{{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  sentinel-k8s-infra.json: |
+    {
+      "uid": "sentinel-k8s-infra",
+      "title": "Sentinel - Infrastructure & Kubernetes Cluster",
+      "tags": ["sentinel", "kubernetes", "infrastructure"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Cluster CPU Utilization %",
+          "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "100 * sum(rate(node_cpu_usage_seconds_total[2m])) / sum(kube_node_status_allocatable{resource=\"cpu\"})", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "percent", "decimals": 1}}
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Cluster Memory Utilization %",
+          "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "100 * sum(node_memory_working_set_bytes) / sum(kube_node_status_allocatable{resource=\"memory\"})", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "percent", "decimals": 1}}
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Healthy Demo Deployments",
+          "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "count(kube_deployment_status_replicas_available{namespace=\"demo\"} == kube_deployment_spec_replicas{namespace=\"demo\"} and kube_deployment_spec_replicas{namespace=\"demo\"} > 0)", "refId": "A"}]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Container Restarts (Demo)",
+          "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sum(kube_pod_container_status_restarts_total{namespace=\"demo\"})", "refId": "A"}]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Pod CPU Usage (cores)",
+          "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "topk(10, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=\"\",pod!=\"\"}[2m])))", "legendFormat": "{{ "{{namespace}}/{{pod}}" }}", "refId": "A"}]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Pod Working Set Memory (MiB)",
+          "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "topk(10, sum by (namespace, pod) (container_memory_working_set_bytes{container!=\"\",pod!=\"\"}) / (1024*1024))", "legendFormat": "{{ "{{namespace}}/{{pod}}" }}", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "mebibytes"}}
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Cluster Network Rx/Tx (KiB/s)",
+          "gridPos": {"x": 0, "y": 12, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "sum(rate(container_network_receive_bytes_total{id=\"/\",interface!~\"lo|veth.*\"}[2m])) / 1024", "legendFormat": "rx_kbps", "refId": "A"},
+            {"expr": "sum(rate(container_network_transmit_bytes_total{id=\"/\",interface!~\"lo|veth.*\"}[2m])) / 1024", "legendFormat": "tx_kbps", "refId": "B"}
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Desired vs Available Replicas (demo)",
+          "gridPos": {"x": 12, "y": 12, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {"expr": "kube_deployment_spec_replicas{namespace=\"demo\"}", "legendFormat": "desired {{ "{{deployment}}" }}", "refId": "A"},
+            {"expr": "kube_deployment_status_replicas_available{namespace=\"demo\"}", "legendFormat": "available {{ "{{deployment}}" }}", "refId": "B"}
+          ]
+        }
+      ]
+    }
+
+  sentinel-app-perf.json: |
+    {
+      "uid": "sentinel-app-perf",
+      "title": "Sentinel - Application Performance & Ride Services",
+      "tags": ["sentinel", "applications", "red-metrics"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Request Rate by Service (req/s)",
+          "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sum by (service) (rate(http_requests_total{route!=\"/health\"}[2m]))", "legendFormat": "{{ "{{service}}" }}", "refId": "A"}]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "HTTP 5xx Error Rate (%)",
+          "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "100 * sum by (service) (rate(http_request_errors_total[2m])) / clamp_min(sum by (service) (rate(http_requests_total{route!=\"/health\"}[2m])), 0.001)", "legendFormat": "{{ "{{service}}" }}", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "percent"}}
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "p95 Latency (ms)",
+          "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "1000 * histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{route!=\"/health\"}[5m])))", "legendFormat": "{{ "{{service}}" }}", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "ms"}}
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Service Availability (service_up)",
+          "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "max by (service) (service_up)", "legendFormat": "{{ "{{service}}" }}", "refId": "A"}]
+        }
+      ]
+    }
+
+  sentinel-ai-ops.json: |
+    {
+      "uid": "sentinel-ai-ops",
+      "title": "Sentinel - Autonomous AI Operations & Logs",
+      "tags": ["sentinel", "ai", "self-healing", "loki"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "10s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Sentinel API Up",
+          "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sentinel_api_up", "refId": "A"}]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Sentinel Analyzer Up",
+          "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sentinel_analyzer_up", "refId": "A"}]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Incidents Created",
+          "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sentinel_incidents_created_total", "refId": "A"}]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Safety Policy Rejections",
+          "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sentinel_safety_rejected_total", "refId": "A"}]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Agent Stage Completions Rate",
+          "gridPos": {"x": 0, "y": 4, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "sum by (stage, status) (rate(sentinel_agent_stage_completed_total[2m]))", "legendFormat": "{{ "{{stage}} ({{status}})" }}", "refId": "A"}]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Sentinel API p95 Latency (ms)",
+          "gridPos": {"x": 12, "y": 4, "w": 12, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(sentinel_http_request_duration_seconds_bucket[5m])))", "legendFormat": "sentinel-api p95", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "ms"}}
+        },
+        {
+          "id": 7,
+          "type": "logs",
+          "title": "Live Demo & Sentinel Application Logs (Loki)",
+          "gridPos": {"x": 0, "y": 11, "w": 24, "h": 10},
+          "datasource": {"type": "loki", "uid": "loki"},
+          "targets": [{"expr": "{namespace=~\"demo|sentinel-system\"}", "refId": "A"}]
+        }
+      ]
+    }
+{{- end }}
+

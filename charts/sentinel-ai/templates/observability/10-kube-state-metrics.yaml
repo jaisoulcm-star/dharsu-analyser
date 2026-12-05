@@ -1,0 +1,61 @@
+{{- if .Values.observability.stack.enabled }}
+{{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+{{- $full := include "sentinel-ai.fullname" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-state-metrics
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kube-state-metrics
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: kube-state-metrics }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: kube-state-metrics }
+    spec:
+      serviceAccountName: {{ $full }}-kube-state-metrics
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: kube-state-metrics
+          image: "{{ .Values.observability.stack.kubeStateMetrics.image.repository }}:{{ .Values.observability.stack.kubeStateMetrics.image.tag }}"
+          imagePullPolicy: {{ .Values.observability.stack.kubeStateMetrics.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          args:
+            - --resources=cronjobs,daemonsets,deployments,endpoints,horizontalpodautoscalers,jobs,limitranges,namespaces,nodes,persistentvolumeclaims,persistentvolumes,pods,replicasets,replicationcontrollers,resourcequotas,services,statefulsets
+          ports:
+            - { name: http-metrics, containerPort: 8080 }
+            - { name: telemetry, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http-metrics }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http-metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources: {{- toYaml .Values.observability.stack.kubeStateMetrics.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-state-metrics
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kube-state-metrics
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: kube-state-metrics }
+  ports:
+    - { name: http-metrics, port: 8080, targetPort: http-metrics }
+    - { name: telemetry, port: 8081, targetPort: telemetry }
+{{- end }}
+

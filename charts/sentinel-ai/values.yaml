@@ -1,0 +1,236 @@
+# Replace image repositories and tags with images built from this repository.
+imagePullSecrets: []
+
+api:
+  # These local image tags work with Docker Desktop Kubernetes after you build
+  # the images from this repository. Override repository/tag for a cloud registry.
+  image: { repository: sentinel-ai/api, tag: local, pullPolicy: IfNotPresent }
+  replicaCount: 1
+  logLevel: warn
+  k8sPollMs: 6000
+  service:
+    type: ClusterIP
+    port: 4000
+    annotations: {}
+  resources: { requests: { cpu: 100m, memory: 192Mi }, limits: { cpu: "1", memory: 512Mi } }
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+
+# Optional OpenTelemetry export and Kubernetes observability stack.
+# When stack.enabled=true and otlpEndpoint is blank, Sentinel automatically
+# points OTLP export at http://otel-collector.<stack.namespace>.svc.cluster.local:4318/v1/traces
+# while remaining fail-open if the collector is unreachable.
+observability:
+  otlpEndpoint: ""
+  otlpMetricsEndpoint: ""
+  stack:
+    enabled: true
+    namespace: monitoring
+    createNamespace: true
+    retention: 24h
+    persistence:
+      enabled: false
+      storageClass: ""
+      prometheusSize: 2Gi
+      lokiSize: 2Gi
+      tempoSize: 2Gi
+      grafanaSize: 1Gi
+    kubeStateMetrics:
+      image: { repository: registry.k8s.io/kube-state-metrics/kube-state-metrics, tag: v2.14.0, pullPolicy: IfNotPresent }
+      resources: { requests: { cpu: 20m, memory: 48Mi }, limits: { cpu: 200m, memory: 128Mi } }
+    prometheus:
+      image: { repository: prom/prometheus, tag: v2.55.1, pullPolicy: IfNotPresent }
+      scrapeInterval: 10s
+      retentionSize: 512MB
+      service: { type: NodePort, port: 9090, nodePort: 30090 }
+      resources: { requests: { cpu: 75m, memory: 256Mi }, limits: { cpu: 500m, memory: 640Mi } }
+    alertmanager:
+      image: { repository: prom/alertmanager, tag: v0.27.0, pullPolicy: IfNotPresent }
+      service: { type: ClusterIP, port: 9093 }
+      resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { cpu: 150m, memory: 96Mi } }
+    loki:
+      image: { repository: grafana/loki, tag: 3.3.2, pullPolicy: IfNotPresent }
+      service: { type: ClusterIP, port: 3100 }
+      resources: { requests: { cpu: 50m, memory: 160Mi }, limits: { cpu: 400m, memory: 448Mi } }
+    alloy:
+      image: { repository: grafana/alloy, tag: v1.5.1, pullPolicy: IfNotPresent }
+      resources: { requests: { cpu: 30m, memory: 64Mi }, limits: { cpu: 250m, memory: 192Mi } }
+    tempo:
+      image: { repository: grafana/tempo, tag: 2.6.1, pullPolicy: IfNotPresent }
+      service: { type: ClusterIP, port: 3200 }
+      resources: { requests: { cpu: 50m, memory: 160Mi }, limits: { cpu: 400m, memory: 448Mi } }
+    otelCollector:
+      image: { repository: otel/opentelemetry-collector-contrib, tag: 0.114.0, pullPolicy: IfNotPresent }
+      resources: { requests: { cpu: 40m, memory: 96Mi }, limits: { cpu: 300m, memory: 224Mi } }
+    grafana:
+      image: { repository: grafana/grafana, tag: 11.4.0, pullPolicy: IfNotPresent }
+      adminUser: admin
+      # Set existingSecret (recommended) with keys `admin-user` and `admin-password`,
+      # or supply adminPassword via `--set` / values override at install time.
+      existingSecret: sentinel-grafana-admin
+      adminPassword: ""
+      publicUrl: http://localhost:30300
+      service: { type: NodePort, port: 3000, nodePort: 30300 }
+      resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: 300m, memory: 256Mi } }
+
+analyzer:
+  image: { repository: sentinel-ai/analyzer, tag: local, pullPolicy: IfNotPresent }
+  replicaCount: 1
+  # Keep simulation as the default. Set both values only for a team-owned cluster.
+  executionMode: simulate
+  kubectlEnabled: false
+  recoveryReplicas: 4
+  verificationSettleSeconds: 20
+  resources: { requests: { cpu: 100m, memory: 192Mi }, limits: { cpu: "1", memory: 768Mi } }
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+  # Optional Generative AI diagnosis configuration (deterministic fallback runs if unset).
+  llm:
+    provider: auto
+    baseUrl: ""
+    model: ""
+    fallbackProvider: ""
+    fallbackBaseUrl: ""
+    fallbackModel: ""
+    temperature: "0.0"
+    maxTokens: "900"
+    # Prefer existingSecret (keys: llm-api-key, llm-fallback-api-key, signoz-api-key, slack-webhook-url)
+    existingSecret: ""
+    apiKey: ""
+    fallbackApiKey: ""
+  signoz:
+    mcpUrl: ""
+    apiKey: ""
+  notifications:
+    slackWebhookUrl: ""
+    alertEmailTo: ""
+    alertEmailFrom: ""
+    smtpHost: ""
+    smtpPort: "587"
+
+dashboard:
+  image: { repository: sentinel-ai/dashboard, tag: local, pullPolicy: IfNotPresent }
+  replicaCount: 1
+  service:
+    type: ClusterIP
+    port: 3000
+    annotations: {}
+  resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: "500m", memory: 384Mi } }
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 75
+
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  database: sentinel
+  username: sentinel
+  # Set exactly one: an existing Secret name, or a password supplied at install.
+  existingSecret: ""
+  existingSecretKey: password
+  password: ""
+  storage: 5Gi
+  storageClass: ""
+  resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+  nodeSelector: {}
+  tolerations: []
+
+# Managed Cloud PostgreSQL (e.g. AWS RDS, GCP Cloud SQL, Azure Database for PostgreSQL).
+# When enabled=true, set postgres.enabled=false and supply url or existingSecret.
+externalDatabase:
+  enabled: false
+  url: ""
+  existingSecret: ""
+  existingSecretKey: database-url
+
+redis:
+  enabled: true
+  image: redis:7-alpine
+  persistenceEnabled: false
+  storage: 2Gi
+  storageClass: ""
+  resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { cpu: "500m", memory: 256Mi } }
+  nodeSelector: {}
+  tolerations: []
+
+# Managed Cloud Redis (e.g. AWS ElastiCache, GCP Memorystore, Azure Cache for Redis).
+externalRedis:
+  enabled: false
+  url: ""
+  existingSecret: ""
+  existingSecretKey: redis-url
+
+rbac:
+  create: true
+  clusterReadOnly: true
+  # Sentinel creates one namespaced Role and RoleBinding for every entry.
+  allowedNamespaces: [demo]
+
+policy:
+  crd: true
+
+ingress:
+  enabled: false
+  className: ""
+  host: sentinel.example.com
+  annotations: {}
+  tls: []
+  #  - secretName: sentinel-tls
+  #    hosts: [sentinel.example.com]
+
+# Kubernetes NetworkPolicy isolation for cloud clusters (Calico, Cilium, VPC CNI).
+# Isolates Postgres/Redis to API-only ingress and prevents analyzer from hitting
+# cloud instance metadata (169.254.169.254/32) or external databases directly.
+networkPolicy:
+  enabled: false
+  analyzerEgressDenyCIDRs:
+    - 169.254.169.254/32
+  analyzerEgressExtraRules: []
+
+pdb:
+  enabled: false
+  minAvailable: 1

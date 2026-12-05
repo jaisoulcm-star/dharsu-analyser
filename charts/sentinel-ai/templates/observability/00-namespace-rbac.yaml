@@ -1,0 +1,144 @@
+{{- if .Values.observability.stack.enabled }}
+{{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+{{- $full := include "sentinel-ai.fullname" . }}
+{{- if and .Values.observability.stack.createNamespace (not (lookup "v1" "Namespace" "" $monNs)) }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/part-of: sentinel-observability
+---
+{{- end }}
+{{- if .Values.observability.stack.grafana.adminPassword }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.observability.stack.grafana.existingSecret | default "sentinel-grafana-admin" }}
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  admin-user: {{ .Values.observability.stack.grafana.adminUser | default "admin" | quote }}
+  admin-password: {{ .Values.observability.stack.grafana.adminPassword | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-prometheus
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-prometheus
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/proxy", "nodes/metrics", "services", "endpoints", "pods", "namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-prometheus
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $full }}-prometheus
+    namespace: {{ $monNs }}
+roleRef:
+  kind: ClusterRole
+  name: {{ $full }}-prometheus
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-kube-state-metrics
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-kube-state-metrics
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces", "pods", "services", "endpoints", "resourcequotas", "replicationcontrollers", "limitranges", "persistentvolumeclaims", "persistentvolumes"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs", "jobs"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-kube-state-metrics
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $full }}-kube-state-metrics
+    namespace: {{ $monNs }}
+roleRef:
+  kind: ClusterRole
+  name: {{ $full }}-kube-state-metrics
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-alloy
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-alloy
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "namespaces", "nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-alloy
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $full }}-alloy
+    namespace: {{ $monNs }}
+roleRef:
+  kind: ClusterRole
+  name: {{ $full }}-alloy
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+

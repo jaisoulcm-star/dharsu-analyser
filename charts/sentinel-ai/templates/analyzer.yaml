@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-analyzer
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: analyzer
+spec:
+  replicas: {{ .Values.analyzer.replicaCount }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: analyzer }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: analyzer }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8001"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ include "sentinel-ai.fullname" . }}-analyzer
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- with .Values.analyzer.podSecurityContext }}
+      securityContext: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.analyzer.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.analyzer.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.analyzer.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: analyzer
+          image: "{{ .Values.analyzer.image.repository }}:{{ .Values.analyzer.image.tag }}"
+          imagePullPolicy: {{ .Values.analyzer.image.pullPolicy }}
+          {{- with .Values.analyzer.securityContext }}
+          securityContext: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports: [{ name: http, containerPort: 8001 }]
+          envFrom: [{ configMapRef: { name: {{ include "sentinel-ai.fullname" . }}-config } }]
+          env:
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            - { name: SENTINEL_API_URL, value: "http://{{ include "sentinel-ai.fullname" . }}-api:4000" }
+            {{- if or .Values.analyzer.llm.existingSecret .Values.analyzer.llm.apiKey }}
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.runtimeSecretName" . }}
+                  key: llm-api-key
+                  optional: true
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.runtimeSecretName" . }}
+                  key: gemini-api-key
+                  optional: true
+            {{- end }}
+            {{- if or .Values.analyzer.llm.existingSecret .Values.analyzer.llm.fallbackApiKey }}
+            - name: LLM_FALLBACK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.runtimeSecretName" . }}
+                  key: llm-fallback-api-key
+                  optional: true
+            {{- end }}
+            {{- if or .Values.analyzer.llm.existingSecret .Values.analyzer.signoz.apiKey }}
+            - name: SIGNOZ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.runtimeSecretName" . }}
+                  key: signoz-api-key
+                  optional: true
+            {{- end }}
+            {{- if or .Values.analyzer.llm.existingSecret .Values.analyzer.notifications.slackWebhookUrl }}
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.runtimeSecretName" . }}
+                  key: slack-webhook-url
+                  optional: true
+            {{- end }}
+            {{- with .Values.analyzer.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe: { httpGet: { path: /health, port: http }, initialDelaySeconds: 5, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health, port: http }, initialDelaySeconds: 15, periodSeconds: 10 }
+          resources: {{- toYaml .Values.analyzer.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-analyzer
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: analyzer }
+  ports: [{ name: http, port: 8001, targetPort: http }]

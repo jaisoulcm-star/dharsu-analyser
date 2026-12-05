@@ -1,0 +1,13 @@
+apiVersion: v1alpha1
+kind: Installation
+metadata:
+  name: sentinel-signoz
+  labels:
+    app.kubernetes.io/part-of: sentinel-ai
+spec:
+  deployment:
+    flavor: compose
+    mode: docker
+  mcp:
+    spec:
+      enabled: true

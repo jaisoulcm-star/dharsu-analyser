@@ -1,0 +1,93 @@
+# Cloud production Helm values overlay (AWS EKS / GCP GKE / Azure AKS)
+# Usage:
+#   helm upgrade --install sentinel ./charts/sentinel-ai \
+#     -n sentinel-system --create-namespace \
+#     -f ./charts/sentinel-ai/values-cloud.yaml \
+#     --set externalDatabase.existingSecret=sentinel-cloud-db \
+#     --set analyzer.llm.existingSecret=sentinel-cloud-llm
+
+api:
+  image:
+    repository: ghcr.io/sentinel-ai/sentinel-api
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  logLevel: info
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { cpu: "1", memory: 768Mi }
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+
+analyzer:
+  image:
+    repository: ghcr.io/sentinel-ai/sentinel-analyzer
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  replicaCount: 1
+  # Start safely in simulation mode until RBAC and RemediationPolicy are validated.
+  executionMode: simulate
+  kubectlEnabled: false
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  llm:
+    provider: openai
+    baseUrl: "https://api.openai.com/v1"
+    model: "gpt-4o-mini"
+    fallbackModel: ""
+    temperature: "0.0"
+    maxTokens: "900"
+    existingSecret: sentinel-cloud-llm
+
+dashboard:
+  image:
+    repository: ghcr.io/sentinel-ai/sentinel-dashboard
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  resources:
+    requests: { cpu: 150m, memory: 192Mi }
+    limits: { cpu: "500m", memory: 512Mi }
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 75
+
+postgres:
+  enabled: false
+
+externalDatabase:
+  enabled: true
+  existingSecret: sentinel-cloud-db
+  existingSecretKey: database-url
+
+redis:
+  enabled: true
+  persistenceEnabled: true
+  storage: 5Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: sentinel.example.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  tls:
+    - secretName: sentinel-tls
+      hosts:
+        - sentinel.example.com
+
+networkPolicy:
+  enabled: true
+  analyzerEgressDenyCIDRs:
+    - 169.254.169.254/32
+
+pdb:
+  enabled: true
+  minAvailable: 1
+

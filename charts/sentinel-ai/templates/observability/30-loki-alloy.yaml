@@ -1,0 +1,270 @@
+{{- if .Values.observability.stack.enabled }}
+{{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+{{- $full := include "sentinel-ai.fullname" . }}
+{{- $svcNs := .Release.Namespace }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  loki.yaml: |
+    auth_enabled: false
+    server:
+      http_listen_port: 3100
+      log_level: warn
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /loki
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+    schema_config:
+      configs:
+        - from: 2024-04-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+    compactor:
+      working_directory: /loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+    limits_config:
+      retention_period: {{ .Values.observability.stack.retention | default "24h" }}
+      allow_structured_metadata: true
+      ingestion_rate_mb: 8
+      ingestion_burst_size_mb: 16
+{{- if .Values.observability.stack.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loki-data
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.observability.stack.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.observability.stack.persistence.lokiSize | default "2Gi" }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: loki
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: loki }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: loki }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: loki
+          image: "{{ .Values.observability.stack.loki.image.repository }}:{{ .Values.observability.stack.loki.image.tag }}"
+          imagePullPolicy: {{ .Values.observability.stack.loki.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          args:
+            - -config.file=/etc/loki/loki.yaml
+          ports:
+            - { name: http, containerPort: 3100 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/loki/loki.yaml, subPath: loki.yaml }
+            - { name: data, mountPath: /loki }
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources: {{- toYaml .Values.observability.stack.loki.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: { name: loki-config }
+        - name: data
+          {{- if .Values.observability.stack.persistence.enabled }}
+          persistentVolumeClaim: { claimName: loki-data }
+          {{- else }}
+          emptyDir: { sizeLimit: 1Gi }
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: loki
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: loki }
+  ports:
+    - { name: http, port: {{ .Values.observability.stack.loki.service.port | default 3100 }}, targetPort: http }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  config.alloy: |
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = [{{- range .Values.rbac.allowedNamespaces }}{{ . | quote }}, {{ end }}{{ $svcNs | quote }}, {{ $monNs | quote }}]
+      }
+    }
+
+    discovery.relabel "pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_phase"]
+        regex         = "Succeeded|Failed"
+        action        = "drop"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app"]
+        regex         = "(.+)"
+        target_label  = "service"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_component"]
+        regex         = "(.+)"
+        target_label  = "service"
+      }
+    }
+
+    loki.source.kubernetes "pods" {
+      targets    = discovery.relabel.pods.output
+      forward_to = [loki.process.pipeline.receiver]
+    }
+
+    loki.process "pipeline" {
+      stage.replace {
+        expression = "(?i)(bearer\\s+)[a-zA-Z0-9._-]+"
+        replace    = "${1}[REDACTED]"
+      }
+      stage.replace {
+        expression = "(?i)((?:api[_-]?key|password|token|secret)\\s*[:=]\\s*\"?)([^\\s,\"'}]+)"
+        replace    = "${1}[REDACTED]"
+      }
+      stage.json {
+        expressions = {
+          level   = "level",
+          traceId = "traceId",
+        }
+      }
+      stage.structured_metadata {
+        values = {
+          trace_id = "traceId",
+        }
+      }
+      forward_to = [loki.write.default.receiver]
+    }
+
+    loki.write "default" {
+      endpoint {
+        url = "http://loki.{{ $monNs }}.svc.cluster.local:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana-alloy
+  namespace: {{ $monNs }}
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: alloy
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: alloy }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: alloy }
+    spec:
+      serviceAccountName: {{ $full }}-alloy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: alloy
+          image: "{{ .Values.observability.stack.alloy.image.repository }}:{{ .Values.observability.stack.alloy.image.tag }}"
+          imagePullPolicy: {{ .Values.observability.stack.alloy.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          args:
+            - run
+            - --server.http.listen-addr=0.0.0.0:12345
+            - --storage.path=/tmp/alloy
+            - --disable-reporting
+            - /etc/alloy/config.alloy
+          ports:
+            - { name: http, containerPort: 12345 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/alloy/config.alloy, subPath: config.alloy }
+            - { name: data, mountPath: /tmp/alloy }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources: {{- toYaml .Values.observability.stack.alloy.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: { name: alloy-config }
+        - name: data
+          emptyDir: { sizeLimit: 128Mi }
+{{- end }}
+

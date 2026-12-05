@@ -1,0 +1,72 @@
+apiVersion: sentinel.ai/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: driver-service-recovery
+  namespace: demo
+spec:
+  target:
+    deployment: driver-service
+  signals:
+    p95LatencyMs: 2500
+    errorRatePercent: 5
+    missingHeartbeatSeconds: 25
+  actions:
+    allowed: [scale, restart, rollback]
+    scale:
+      minReplicas: 2
+      maxReplicas: 4
+---
+apiVersion: sentinel.ai/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: ride-gateway-recovery
+  namespace: demo
+spec:
+  target:
+    deployment: ride-gateway
+  signals:
+    p95LatencyMs: 2500
+    errorRatePercent: 5
+    missingHeartbeatSeconds: 25
+  actions:
+    allowed: [scale, restart, rollback]
+    scale:
+      minReplicas: 2
+      maxReplicas: 4
+---
+apiVersion: sentinel.ai/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: pricing-service-recovery
+  namespace: demo
+spec:
+  target:
+    deployment: pricing-service
+  signals:
+    p95LatencyMs: 2500
+    errorRatePercent: 5
+    missingHeartbeatSeconds: 25
+  actions:
+    allowed: [scale, restart, rollback]
+    scale:
+      minReplicas: 2
+      maxReplicas: 4
+---
+apiVersion: sentinel.ai/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: payment-service-recovery
+  namespace: demo
+spec:
+  target:
+    deployment: payment-service
+  signals:
+    p95LatencyMs: 2500
+    errorRatePercent: 5
+    missingHeartbeatSeconds: 25
+  actions:
+    allowed: [scale, restart]
+    scale:
+      minReplicas: 2
+      maxReplicas: 4
+

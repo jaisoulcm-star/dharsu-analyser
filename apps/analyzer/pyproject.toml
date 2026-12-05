@@ -1,0 +1,23 @@
+[project]
+name = "sentinel-analyzer"
+version = "0.1.0"
+description = "Safe AI SRE analysis service for Sentinel AI"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.118.0",
+  "httpx>=0.28.1",
+  "opentelemetry-api>=1.36.0",
+  "opentelemetry-exporter-otlp-proto-http>=1.36.0",
+  "opentelemetry-instrumentation-fastapi>=0.57b0",
+  "opentelemetry-sdk>=1.36.0",
+  "pydantic>=2.11.0",
+  "python-dotenv>=1.1.1",
+  "uvicorn[standard]>=0.37.0"
+]
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+line-length = 110

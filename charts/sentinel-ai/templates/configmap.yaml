@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-config
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+data:
+  SENTINEL_ALLOWED_NAMESPACES: {{ join "," .Values.rbac.allowedNamespaces | quote }}
+  SENTINEL_RECOVERY_REPLICAS: {{ .Values.analyzer.recoveryReplicas | quote }}
+  EXECUTION_MODE: {{ .Values.analyzer.executionMode | quote }}
+  KUBECTL_ENABLED: {{ .Values.analyzer.kubectlEnabled | quote }}
+  SENTINEL_VERIFY_SETTLE_SECONDS: {{ .Values.analyzer.verificationSettleSeconds | quote }}
+  SENTINEL_TELEMETRY_ENABLED: "true"
+  LLM_PROVIDER: {{ .Values.analyzer.llm.provider | default "auto" | quote }}
+  LLM_TEMPERATURE: {{ .Values.analyzer.llm.temperature | default "0.0" | quote }}
+  LLM_MAX_TOKENS: {{ .Values.analyzer.llm.maxTokens | default "900" | quote }}
+  {{- with .Values.analyzer.llm.baseUrl }}
+  LLM_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.llm.model }}
+  LLM_MODEL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.llm.fallbackProvider }}
+  LLM_FALLBACK_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.llm.fallbackBaseUrl }}
+  LLM_FALLBACK_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.llm.fallbackModel }}
+  LLM_FALLBACK_MODEL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.signoz.mcpUrl }}
+  SIGNOZ_MCP_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.notifications.alertEmailTo }}
+  ALERT_EMAIL_TO: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.notifications.alertEmailFrom }}
+  ALERT_EMAIL_FROM: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.notifications.smtpHost }}
+  SMTP_HOST: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.analyzer.notifications.smtpPort }}
+  SMTP_PORT: {{ . | quote }}
+  {{- end }}
+  {{- $otlp := .Values.observability.otlpEndpoint }}
+  {{- $otlpMetrics := .Values.observability.otlpMetricsEndpoint }}
+  {{- if and .Values.observability.stack.enabled (not $otlp) }}
+  {{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+  {{- $otlp = printf "http://otel-collector.%s.svc.cluster.local:4318/v1/traces" $monNs }}
+  {{- $otlpMetrics = printf "http://otel-collector.%s.svc.cluster.local:4318/v1/metrics" $monNs }}
+  {{- end }}
+  {{- if $otlp }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ $otlp | quote }}
+  {{- end }}
+  {{- if $otlpMetrics }}
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: {{ $otlpMetrics | quote }}
+  {{- end }}
+  {{- if .Values.observability.stack.enabled }}
+  {{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+  MONITORING_NAMESPACE: {{ $monNs | quote }}
+  PROMETHEUS_URL: {{ printf "http://prometheus.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.prometheus.service.port | quote }}
+  ALERTMANAGER_URL: {{ printf "http://alertmanager.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.alertmanager.service.port | quote }}
+  LOKI_URL: {{ printf "http://loki.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.loki.service.port | quote }}
+  TEMPO_URL: {{ printf "http://tempo.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.tempo.service.port | quote }}
+  GRAFANA_URL: {{ printf "http://grafana.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.grafana.service.port | quote }}
+  GRAFANA_PUBLIC_URL: {{ .Values.observability.stack.grafana.publicUrl | default "http://localhost:30300" | quote }}
+  OTEL_COLLECTOR_HEALTH_URL: {{ printf "http://otel-collector.%s.svc.cluster.local:13133" $monNs | quote }}
+  {{- end }}

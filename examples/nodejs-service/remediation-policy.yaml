@@ -1,0 +1,17 @@
+apiVersion: sentinel.ai/v1alpha1
+kind: RemediationPolicy
+metadata:
+  name: checkout-service-recovery
+  namespace: demo
+spec:
+  target:
+    deployment: checkout-service
+  signals:
+    p95LatencyMs: 2500
+    errorRatePercent: 5
+    missingHeartbeatSeconds: 30
+  actions:
+    allowed: [scale, restart, rollback]
+    scale:
+      minReplicas: 2
+      maxReplicas: 6

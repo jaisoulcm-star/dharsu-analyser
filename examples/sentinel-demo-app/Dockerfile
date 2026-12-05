@@ -1,0 +1,14 @@
+FROM node:20-alpine
+
+WORKDIR /app
+COPY package.json server.js ./
+
+ARG APP_VERSION=v1
+ARG FAULT_MODE=none
+ENV APP_VERSION=${APP_VERSION}
+ENV FAULT_MODE=${FAULT_MODE}
+ENV PORT=8080
+
+EXPOSE 8080
+USER node
+CMD ["node", "server.js"]

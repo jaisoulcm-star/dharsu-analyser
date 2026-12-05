@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-api
+  labels:
+    {{- include "sentinel-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "4000"
+        prometheus.io/path: "/metrics"
+    spec:
+      imagePullSecrets: {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- with .Values.api.podSecurityContext }}
+      securityContext: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          {{- with .Values.api.securityContext }}
+          securityContext: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports: [{ name: http, containerPort: 4000 }]
+          env:
+            - { name: PORT, value: "4000" }
+            - { name: LOG_LEVEL, value: {{ .Values.api.logLevel | quote }} }
+            - { name: ANALYZER_URL, value: "http://{{ include "sentinel-ai.fullname" . }}-analyzer:8001" }
+            - { name: SENTINEL_ALLOWED_NAMESPACES, value: {{ join "," .Values.rbac.allowedNamespaces | quote }} }
+            - { name: EXECUTION_MODE, value: {{ .Values.analyzer.executionMode | quote }} }
+            - { name: KUBECTL_ENABLED, value: {{ .Values.analyzer.kubectlEnabled | quote }} }
+            - { name: SENTINEL_K8S_POLL_MS, value: {{ .Values.api.k8sPollMs | default "6000" | quote }} }
+            - { name: SENTINEL_PG_CONNECT_RETRIES, value: "12" }
+            {{- if .Values.externalRedis.enabled }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.externalRedisSecretName" . }}
+                  key: {{ default "redis-url" .Values.externalRedis.existingSecretKey | quote }}
+            {{- else if .Values.redis.enabled }}
+            - { name: REDIS_URL, value: "redis://{{ include "sentinel-ai.fullname" . }}-redis:6379" }
+            {{- end }}
+            {{- $otlp := .Values.observability.otlpEndpoint }}
+            {{- $otlpMetrics := .Values.observability.otlpMetricsEndpoint }}
+            {{- $monNs := .Values.observability.stack.namespace | default "monitoring" }}
+            {{- if and .Values.observability.stack.enabled (not $otlp) }}
+            {{- $otlp = printf "http://otel-collector.%s.svc.cluster.local:4318/v1/traces" $monNs }}
+            {{- $otlpMetrics = printf "http://otel-collector.%s.svc.cluster.local:4318/v1/metrics" $monNs }}
+            {{- end }}
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            {{- if $otlp }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $otlp | quote }} }
+            {{- end }}
+            {{- if $otlpMetrics }}
+            - { name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, value: {{ $otlpMetrics | quote }} }
+            {{- end }}
+            {{- if .Values.observability.stack.enabled }}
+            - { name: MONITORING_NAMESPACE, value: {{ $monNs | quote }} }
+            - { name: PROMETHEUS_URL, value: {{ printf "http://prometheus.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.prometheus.service.port | quote }} }
+            - { name: ALERTMANAGER_URL, value: {{ printf "http://alertmanager.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.alertmanager.service.port | quote }} }
+            - { name: LOKI_URL, value: {{ printf "http://loki.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.loki.service.port | quote }} }
+            - { name: TEMPO_URL, value: {{ printf "http://tempo.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.tempo.service.port | quote }} }
+            - { name: GRAFANA_URL, value: {{ printf "http://grafana.%s.svc.cluster.local:%v" $monNs .Values.observability.stack.grafana.service.port | quote }} }
+            - { name: GRAFANA_PUBLIC_URL, value: {{ .Values.observability.stack.grafana.publicUrl | default "http://localhost:30300" | quote }} }
+            - { name: OTEL_COLLECTOR_HEALTH_URL, value: {{ printf "http://otel-collector.%s.svc.cluster.local:13133" $monNs | quote }} }
+            {{- end }}
+            {{- if .Values.externalDatabase.enabled }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.externalDbSecretName" . }}
+                  key: {{ default "database-url" .Values.externalDatabase.existingSecretKey | quote }}
+            {{- else if .Values.postgres.enabled }}
+            - { name: POSTGRES_HOST, value: "{{ include "sentinel-ai.fullname" . }}-postgres" }
+            - { name: POSTGRES_DATABASE, value: {{ .Values.postgres.database | quote }} }
+            - { name: POSTGRES_USER, value: {{ .Values.postgres.username | quote }} }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ include "sentinel-ai.postgresSecretName" . }}, key: {{ default "password" .Values.postgres.existingSecretKey | quote }} } } }
+            {{- end }}
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe: { httpGet: { path: /health, port: http }, initialDelaySeconds: 5, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 3 }
+          livenessProbe: { httpGet: { path: /health, port: http }, initialDelaySeconds: 15, periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 5 }
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-api
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+  {{- with .Values.api.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api }
+  ports: [{ name: http, port: {{ .Values.api.service.port }}, targetPort: http }]

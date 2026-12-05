@@ -1,0 +1,114 @@
+{{- if and .Values.postgres.enabled (not .Values.externalDatabase.enabled) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-postgres
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.postgres.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources: { requests: { storage: {{ .Values.postgres.storage }} } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-postgres
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: postgres } }
+  template:
+    metadata: { labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: postgres } }
+    spec:
+      {{- with .Values.postgres.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.postgres.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          ports: [{ name: postgres, containerPort: 5432 }]
+          env:
+            - { name: POSTGRES_DB, value: {{ .Values.postgres.database | quote }} }
+            - { name: POSTGRES_USER, value: {{ .Values.postgres.username | quote }} }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ include "sentinel-ai.postgresSecretName" . }}, key: {{ default "password" .Values.postgres.existingSecretKey | quote }} } } }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          readinessProbe: { exec: { command: [sh, -c, "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB"] }, initialDelaySeconds: 5, periodSeconds: 5 }
+          resources: {{- toYaml .Values.postgres.resources | nindent 12 }}
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: {{ include "sentinel-ai.fullname" . }}-postgres } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-postgres
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: postgres }
+  ports: [{ name: postgres, port: 5432, targetPort: postgres }]
+{{- end }}
+{{- if and .Values.redis.enabled (not .Values.externalRedis.enabled) }}
+{{- if .Values.redis.persistenceEnabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-redis
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.redis.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources: { requests: { storage: {{ .Values.redis.storage }} } }
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-redis
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  {{- if .Values.redis.persistenceEnabled }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: redis } }
+  template:
+    metadata: { labels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: redis } }
+    spec:
+      {{- with .Values.redis.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.redis.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: redis
+          image: {{ .Values.redis.image }}
+          {{- if .Values.redis.persistenceEnabled }}
+          args: ["redis-server", "--appendonly", "yes"]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          {{- end }}
+          ports: [{ name: redis, containerPort: 6379 }]
+          readinessProbe: { exec: { command: [redis-cli, ping] }, initialDelaySeconds: 3, periodSeconds: 5 }
+          resources: {{- toYaml .Values.redis.resources | nindent 12 }}
+      {{- if .Values.redis.persistenceEnabled }}
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: {{ include "sentinel-ai.fullname" . }}-redis } }]
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sentinel-ai.fullname" . }}-redis
+  labels: {{- include "sentinel-ai.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: redis }
+  ports: [{ name: redis, port: 6379, targetPort: redis }]
+{{- end }}

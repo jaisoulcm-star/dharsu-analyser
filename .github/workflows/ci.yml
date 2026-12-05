@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: API & Dashboard Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm typecheck
+      - run: corepack pnpm build
+      - run: corepack pnpm test
+
+  analyzer:
+    name: Analyzer Tests & Offline Diagnosis Eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Compile, unit test, and run offline diagnosis evaluation
+        working-directory: apps/analyzer
+        run: |
+          uv sync
+          uv run python -m compileall src
+          uv run python -m unittest discover -s tests
+          uv run python -m src.eval --mode deterministic --strict --out ../../eval-results
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnosis-eval-report
+          path: eval-results/
+
+  helm-lint:
+    name: Helm Chart Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: |
+          helm lint charts/sentinel-ai --set postgres.password=ci-dummy-password
+          helm template sentinel charts/sentinel-ai -f charts/sentinel-ai/values-cloud.yaml > /dev/null
+

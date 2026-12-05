@@ -1,0 +1,121 @@
+name: sentinel-ai-prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
+      POSTGRES_USER: ${POSTGRES_USER:-sentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - sentinel-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinel} -d ${POSTGRES_DB:-sentinel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - sentinel-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  analyzer:
+    image: ${SENTINEL_REGISTRY:-ghcr.io/sentinel-ai}/sentinel-analyzer:${SENTINEL_IMAGE_TAG:-latest}
+    build:
+      context: ./apps/analyzer
+    restart: unless-stopped
+    environment:
+      OTEL_SERVICE_NAME: sentinel-analyzer
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SIGNOZ_MCP_URL: ${SIGNOZ_MCP_URL:-}
+      SIGNOZ_API_KEY: ${SIGNOZ_API_KEY:-}
+      EXECUTION_MODE: ${EXECUTION_MODE:-simulate}
+      KUBECTL_ENABLED: ${KUBECTL_ENABLED:-false}
+      PRODUCTION_FREEZE: ${PRODUCTION_FREEZE:-false}
+      SENTINEL_ALLOWED_NAMESPACES: ${SENTINEL_ALLOWED_NAMESPACES:-demo,staging}
+      SENTINEL_API_URL: http://api:4000
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+      LLM_FALLBACK_BASE_URL: ${LLM_FALLBACK_BASE_URL:-}
+      LLM_FALLBACK_API_KEY: ${LLM_FALLBACK_API_KEY:-}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.0}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-}
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  api:
+    image: ${SENTINEL_REGISTRY:-ghcr.io/sentinel-ai}/sentinel-api:${SENTINEL_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ANALYZER_URL: http://analyzer:8001
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sentinel}}
+      SENTINEL_ALLOWED_NAMESPACES: ${SENTINEL_ALLOWED_NAMESPACES:-demo,staging}
+      OTEL_SERVICE_NAME: sentinel-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      analyzer:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:4000:4000"
+
+  dashboard:
+    image: ${SENTINEL_REGISTRY:-ghcr.io/sentinel-ai}/sentinel-dashboard:${SENTINEL_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: apps/dashboard/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      SENTINEL_API_INTERNAL_URL: http://api:4000
+    depends_on:
+      api:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "3000:3000"
+
+volumes:
+  sentinel-postgres:
+  sentinel-redis:
+

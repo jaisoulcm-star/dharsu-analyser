@@ -1,0 +1,620 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node@22/22.23.4_2/bin/node",
+      "/Users/jairam/Downloads/Sentinel-AI-main/e2e/node_modules/.bin/playwright",
+      "test",
+      "--config=e2e/playwright.config.ts",
+      "--project=webkit",
+      "--workers=1"
+    ],
+    "configFile": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/playwright.config.ts",
+    "rootDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "chrome",
+        "name": "chrome",
+        "testDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 45000
+      },
+      {
+        "outputDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "webkit",
+        "name": "webkit",
+        "testDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 45000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "webkit",
+        "testDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests",
+        "snapshotDir": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 45000,
+        "use": {
+          "baseURL": "http://127.0.0.1:3000",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "browserName": "webkit",
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "webkit"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "test-results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.2",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "sentinel.spec.ts",
+      "file": "sentinel.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Live Kubernetes Dashboard Suite (TEST 01-12, 15-17, 20, 24-25 + Responsive)",
+          "file": "sentinel.spec.ts",
+          "line": 29,
+          "column": 15,
+          "specs": [
+            {
+              "title": "TEST 01 & 02: Application and dashboard overview load without errors",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1555,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:08:57.530Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-7131a200cd10ca9b16e8",
+              "file": "sentinel.spec.ts",
+              "line": 30,
+              "column": 3
+            },
+            {
+              "title": "TEST 03: Navigation links switch across all 9 console views cleanly",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1099,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:08:59.586Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-f49848898f1e48d93c56",
+              "file": "sentinel.spec.ts",
+              "line": 44,
+              "column": 3
+            },
+            {
+              "title": "TEST 04, 05 & 06: Prometheus metrics, Kubernetes cluster, and service statuses render",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 873,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:00.692Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-8790a6a25928dd442150",
+              "file": "sentinel.spec.ts",
+              "line": 68,
+              "column": 3
+            },
+            {
+              "title": "TEST 07, 08, 09, 10, 11, 12, 15, 16, 17: Incidents, RCA, Agents, Recommendations, Verification & Audit",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 857,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:01.569Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-626c3765eabce7fe3954",
+              "file": "sentinel.spec.ts",
+              "line": 82,
+              "column": 3
+            },
+            {
+              "title": "TEST 20 & 25: Browser refresh preserves state and zero secrets appear in DOM/storage",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 701,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:02.431Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-7adc12c40d9b7a77a647",
+              "file": "sentinel.spec.ts",
+              "line": 114,
+              "column": 3
+            },
+            {
+              "title": "TEST 24: Failure simulation UI triggers simulated telemetry fault and resets cleanly",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 755,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:03.140Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-5886645ac184bf23aac3",
+              "file": "sentinel.spec.ts",
+              "line": 127,
+              "column": 3
+            },
+            {
+              "title": "Phase 5: Responsive viewports (Desktop, Laptop, Tablet, Mobile) have no overflow and mobile drawer works",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 29,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1304,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:03.904Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 29,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-cb1548a1d05d93a34c0e",
+              "file": "sentinel.spec.ts",
+              "line": 138,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Hardened Auth, RBAC, Approvals, Empty State & Error Handling (TEST 13, 14, 18, 19, 21, 22, 23)",
+          "file": "sentinel.spec.ts",
+          "line": 167,
+          "column": 15,
+          "specs": [
+            {
+              "title": "TEST 22 & 23 & 13 & 14 & 21: Auth barrier, empty dataset, approval workflow, unauthorized rejection, and logout",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 167,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 6147,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:05.214Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 167,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-a973b23d6ef097c94e61",
+              "file": "sentinel.spec.ts",
+              "line": 258,
+              "column": 3
+            },
+            {
+              "title": "TEST 18 & 19: Invalid API JSON and network outages render recovery error banner safely",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 45000,
+                  "annotations": [
+                    {
+                      "type": "serial",
+                      "location": {
+                        "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                        "line": 167,
+                        "column": 15
+                      }
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "webkit",
+                  "projectName": "webkit",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 1015,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-05T18:09:12.431Z",
+                      "annotations": [
+                        {
+                          "type": "serial",
+                          "location": {
+                            "file": "/Users/jairam/Downloads/Sentinel-AI-main/e2e/tests/sentinel.spec.ts",
+                            "line": 167,
+                            "column": 15
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "13028a818286a6caa88e-95005cedb62ee9c92526",
+              "file": "sentinel.spec.ts",
+              "line": 315,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-05T18:08:57.302Z",
+    "duration": 16189.819000000001,
+    "expected": 9,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}
