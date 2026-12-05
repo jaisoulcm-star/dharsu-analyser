@@ -1,0 +1,30 @@
+name: sentinel-ai
+
+# Overlay for REAL analysis against the local Kubernetes cluster + telemetry.
+# Usage:
+#   ./scripts/real-analysis-up.sh        # port-forwards Loki/Tempo, then:
+#   docker compose -f docker-compose.dev.yml -f docker-compose.real.yml up -d analyzer api
+#
+# Requires a derived kubeconfig at ./kubeconfig.real (server rewritten to
+# host.docker.internal, insecure-skip-tls-verify for local Docker Desktop).
+
+services:
+  analyzer:
+    environment:
+      EXECUTION_MODE: live
+      KUBECTL_ENABLED: "true"
+      KUBECONFIG: /kubeconfig
+      KUBECTL_TIMEOUT_SECONDS: "45"
+      PROMETHEUS_URL: http://host.docker.internal:30090
+      LOKI_URL: http://host.docker.internal:3100
+      TEMPO_URL: http://host.docker.internal:3200
+      SIGNOZ_MCP_URL: http://host.docker.internal:8000/mcp
+      SENTINEL_ALLOWED_NAMESPACES: demo
+      SENTINEL_API_URL: http://api:4000
+      PRODUCTION_FREEZE: "false"
+      SENTINEL_RECOVERY_REPLICAS: "4"
+      SENTINEL_TELEMETRY_ENABLED: "true"
+      SENTINEL_P95_SLO_MS: "2500"
+      SENTINEL_ERROR_RATE_SLO: "5"
+    volumes:
+      - ./kubeconfig.real:/kubeconfig:ro

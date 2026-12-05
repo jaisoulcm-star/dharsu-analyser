@@ -17,3 +17,5 @@ data/
 *.log
 
 *.tsbuildinfo
+
+kubeconfig.real
