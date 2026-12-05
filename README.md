@@ -1,4 +1,4 @@
-# Sentinel AI
+#dharsu-analys
 
 > An open-source, safety-first SRE control plane for Kubernetes. Sentinel turns live observability signals into an auditable recovery workflow: **observe -> investigate -> plan -> validate -> heal -> verify -> report**.
 
