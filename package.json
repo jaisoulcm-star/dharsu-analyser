@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.17.1",
   "scripts": {
     "dev": "pnpm --parallel --filter @sentinel/api --filter @sentinel/dashboard dev",
-    "build": "pnpm -r build",
+    "build": "pnpm -r build && pnpm --filter @sentinel/dashboard pages:build",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @sentinel/api test",

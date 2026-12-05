@@ -2,13 +2,14 @@
   "name": "@sentinel/dashboard",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.17.1",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pages:build": "npx @cloudflare/next-on-pages",
+    "pages:build": "npx @cloudflare/next-on-pages && node -e \"require('fs').mkdirSync('.vercel/output/static',{recursive:true});require('fs').writeFileSync('.vercel/output/static/.assetsignore','_worker.js\\n')\"",
     "deploy": "wrangler pages deploy .vercel/output/static --project-name=sentinel-dashboard"
   },
   "dependencies": {

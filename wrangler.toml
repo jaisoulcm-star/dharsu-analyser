@@ -1,0 +1,13 @@
+name = "sentinel-dashboard"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Deploy the @cloudflare/next-on-pages output as a Worker with static assets.
+# The build (pnpm run build) generates apps/dashboard/.vercel/output/static.
+main = "apps/dashboard/.vercel/output/static/_worker.js/index.js"
+assets = { directory = "apps/dashboard/.vercel/output/static", binding = "ASSETS" }
+
+# The dashboard's edge proxy calls SENTINEL_API_INTERNAL_URL at request time.
+# localhost is not reachable from Cloudflare; set this to the public API origin.
+[vars]
+SENTINEL_API_INTERNAL_URL = "http://localhost:4000"
