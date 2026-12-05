@@ -1,6 +1,6 @@
-# Contributing to Sentinel AI
+# Contributing to Adoption AI
 
-Thanks for helping improve Sentinel AI. This repository is an SRE control plane, so correctness, safety, and reproducibility matter as much as new features.
+Thanks for helping improve Adoption AI. This repository is an SRE control plane, so correctness, safety, and reproducibility matter as much as new features.
 
 ## Before you begin
 

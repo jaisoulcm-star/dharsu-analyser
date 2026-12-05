@@ -1,6 +1,6 @@
 # Cloud Deployment Guide
 
-Sentinel AI supports production cloud deployment on **AWS EKS**, **GCP GKE**,
+Adoption AI supports production cloud deployment on **AWS EKS**, **GCP GKE**,
 **Azure AKS**, **k3s**, and single-VM Docker Compose hosts.
 
 ## Architecture & Security Hardening

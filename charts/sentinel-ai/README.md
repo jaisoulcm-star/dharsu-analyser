@@ -1,4 +1,4 @@
-# Sentinel AI Helm chart
+# Adoption AI Helm chart
 
 This chart installs Sentinel API, analyzer, dashboard, Postgres, Redis,
 namespace-scoped RBAC, and the `RemediationPolicy` CRD.

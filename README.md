@@ -273,4 +273,4 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before openin
 
 ## License
 
-Sentinel AI is available under the [MIT License](LICENSE).
+Adoption AI is available under the [MIT License](LICENSE).

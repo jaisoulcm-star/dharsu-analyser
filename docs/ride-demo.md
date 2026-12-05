@@ -58,7 +58,7 @@ kubectl rollout restart deployment/ride-gateway deployment/driver-service deploy
 ## 2. Build and deploy the services
 
 ```powershell
-cd "C:\Hackathon\Sentinel AI"
+cd "C:\Hackathon\Adoption AI"
 corepack pnpm --filter @sentinel/ride-services build
 docker build -f apps/ride-services/Dockerfile -t sentinel-ride-service:v3 .
 kubectl apply -f infra/k8s/ride-demo.yaml

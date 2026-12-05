@@ -1,4 +1,4 @@
-"""Recorded SRE evaluation cases for Sentinel AI (failures, safety, and benign false-positive checks)."""
+"""Recorded SRE evaluation cases for Adoption AI (failures, safety, and benign false-positive checks)."""
 
 from __future__ import annotations
 

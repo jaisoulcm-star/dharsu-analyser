@@ -1,7 +1,7 @@
 [project]
 name = "sentinel-analyzer"
 version = "0.1.0"
-description = "Safe AI SRE analysis service for Sentinel AI"
+description = "Safe AI SRE analysis service for Adoption AI"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.118.0",

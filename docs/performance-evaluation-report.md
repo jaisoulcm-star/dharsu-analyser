@@ -1,4 +1,4 @@
-# Sentinel AI Diagnosis & Operational Evaluation Report
+# Adoption AI Diagnosis & Operational Evaluation Report
 
 - **Run ID:** `EVAL-20261205-122552`
 - **Timestamp:** `2026-12-05T12:25:52.789759+00:00`

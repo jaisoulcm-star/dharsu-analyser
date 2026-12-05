@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Idempotent cloud deployment bootstrap for Sentinel AI (EKS / GKE / AKS / k3s).
+# Idempotent cloud deployment bootstrap for Adoption AI (EKS / GKE / AKS / k3s).
 # Generates cluster secrets from .env.cloud, applies CRDs/RBAC, and installs/upgrades
-# the Sentinel AI Helm release with safe defaults.
+# the Adoption AI Helm release with safe defaults.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -100,7 +100,7 @@ def render_prometheus_metrics() -> str:
     cpu = time.process_time()
     uptime = max(0.0, time.monotonic() - _STARTED_AT)
     lines = [
-        "# HELP sentinel_analyzer_up Whether the Sentinel AI Analyzer service is healthy.",
+        "# HELP sentinel_analyzer_up Whether the Adoption AI Analyzer service is healthy.",
         "# TYPE sentinel_analyzer_up gauge",
         "sentinel_analyzer_up 1",
         "# HELP sentinel_analyzer_process_resident_memory_bytes Resident memory size in bytes.",

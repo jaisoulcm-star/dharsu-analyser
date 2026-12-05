@@ -1,4 +1,4 @@
-# SigNoz runbook: Sentinel AI
+# SigNoz runbook: Adoption AI
 
 ## Foundry deployment
 
@@ -32,7 +32,7 @@ before it asks an LLM to call one.
 
 ## Recommended SigNoz dashboard
 
-Create a **Sentinel AI Control Plane** dashboard with these panels:
+Create a **Adoption AI Control Plane** dashboard with these panels:
 
 | Panel | Signal / filter | Why it matters |
 |---|---|---|

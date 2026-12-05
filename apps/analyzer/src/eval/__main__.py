@@ -1,4 +1,4 @@
-"""CLI entrypoint for Sentinel AI diagnosis evaluation.
+"""CLI entrypoint for Adoption AI diagnosis evaluation.
 
 Usage:
   uv run python -m src.eval --list
@@ -19,7 +19,7 @@ from .runner import evaluate_cases
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Sentinel AI diagnosis evaluation suite")
+    parser = argparse.ArgumentParser(description="Run Adoption AI diagnosis evaluation suite")
     parser.add_argument("--list", action="store_true", help="List available evaluation cases")
     parser.add_argument("--mode", choices=["deterministic", "genai", "compare"], default="deterministic")
     parser.add_argument("--cases", default=None, help="Comma-separated case IDs or tag:<name>")

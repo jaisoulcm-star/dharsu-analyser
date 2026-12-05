@@ -1,6 +1,6 @@
 # Generative AI Diagnosis & Evaluation
 
-Sentinel AI pairs deterministic Kubernetes/telemetry ranking with an optional,
+Adoption AI pairs deterministic Kubernetes/telemetry ranking with an optional,
 evidence-grounded Generative AI diagnosis layer and an offline/online evaluation
 harness.
 

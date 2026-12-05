@@ -187,7 +187,7 @@ class DiagnosisAndEvalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent["falsePositiveRate"], 0.0)
         # Assumptions are surfaced for auditability.
         self.assertIn("assumptions", report.baseline)
-        self.assertIn("Traditional Monitoring + Manual Recovery vs Sentinel AI", report.markdown)
+        self.assertIn("Traditional Monitoring + Manual Recovery vs Adoption AI", report.markdown)
 
     async def test_compare_eval_with_mocked_genai_and_judge(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -384,7 +384,7 @@ class DiagnosisAndEvalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bench.json()["concurrentSuccessRate"], 100.0)
         dl = client.get("/eval/report/download?format=markdown")
         self.assertEqual(dl.status_code, 200)
-        self.assertIn("Sentinel AI Diagnosis & Operational Evaluation Report", dl.text)
+        self.assertIn("Adoption AI Diagnosis & Operational Evaluation Report", dl.text)
 
 
 if __name__ == "__main__":

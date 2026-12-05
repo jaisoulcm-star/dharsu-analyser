@@ -229,7 +229,7 @@ def _summarize_verdicts(verdicts: list[CaseVerdict]) -> dict[str, Any]:
 
 def render_markdown(report: EvalReport) -> str:
     lines = [
-        "# Sentinel AI Diagnosis & Operational Evaluation Report",
+        "# Adoption AI Diagnosis & Operational Evaluation Report",
         "",
         f"- **Run ID:** `{report.run_id}`",
         f"- **Timestamp:** `{report.created_at}`",
@@ -295,13 +295,13 @@ def render_markdown(report: EvalReport) -> str:
         ax = report.baseline.get("assumptions") or {}
         lines.extend([
             "",
-            "## Traditional Monitoring + Manual Recovery vs Sentinel AI",
+            "## Traditional Monitoring + Manual Recovery vs Adoption AI",
             "",
             "The traditional column is a **documented deterministic model** over the same "
             "fixtures (not a live legacy-tool measurement); the Sentinel column is measured "
             "sandbox replay. See `apps/analyzer/src/eval/baseline.py` for all assumptions.",
             "",
-            "| Metric | Traditional (modelled) | Sentinel AI (measured) |",
+            "| Metric | Traditional (modelled) | Adoption AI (measured) |",
             "|---|---|---|",
             f"| Mean Time to Detect (MTTD) | {base.get('mttdMin', 0)} min | {sent.get('mttdMin', 0)} min |",
             f"| Mean Time to Diagnose (MTTDx) | {base.get('mttdxMin', 0)} min | {sent.get('mttdxMin', 0)} min |",

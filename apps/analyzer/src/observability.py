@@ -1,4 +1,4 @@
-"""Live Prometheus, Loki, and Tempo query client for Sentinel AI agents."""
+"""Live Prometheus, Loki, and Tempo query client for Adoption AI agents."""
 
 from __future__ import annotations
 

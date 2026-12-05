@@ -4,7 +4,7 @@ Sentinel is an **SRE control plane**, not a telemetry database. Keep using SigNo
 
 ## What goes where?
 
-| Need | SigNoz / Grafana-style backend | Sentinel AI |
+| Need | SigNoz / Grafana-style backend | Adoption AI |
 |---|---|---|
 | Store traces, logs, and metrics | Yes | No |
 | Build arbitrary dashboards and long-term queries | Yes | Focused live operations view |

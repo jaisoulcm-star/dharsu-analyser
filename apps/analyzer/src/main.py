@@ -38,7 +38,7 @@ if not logger.handlers:
 logger.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
 
 app = FastAPI(
-    title="Sentinel AI Analyzer",
+    title="Adoption AI Analyzer",
     version="0.2.0",
     description=(
         "Autonomous SRE analysis, anomaly detection, Gemini AI root-cause diagnosis, "

@@ -1,7 +1,7 @@
-# Sentinel AI — TRIVORA 2026 Upgrade Report
+# Adoption AI — TRIVORA 2026 Upgrade Report
 
 This report is an honest, evidence-backed record of the upgrade performed on the existing
-Sentinel AI repository. It distinguishes **verified** work from **blocked** work. No metric
+Adoption AI repository. It distinguishes **verified** work from **blocked** work. No metric
 below is invented; every number came from a command executed in this environment on
 2026-12-05.
 
@@ -9,7 +9,7 @@ below is invented; every number came from a command executed in this environment
 
 ## 1. Inspection summary (what already existed)
 
-Sentinel AI is a mature, working system. Inspection confirmed a dual-plane architecture:
+Adoption AI is a mature, working system. Inspection confirmed a dual-plane architecture:
 
 - **API (Fastify/TypeScript)** — `apps/api/src/` — telemetry ingest, incident store,
   simulations, persistence, RBAC/security, audit chain, observability proxy.
@@ -75,7 +75,7 @@ Deterministic replay, 13 cases, `mode=deterministic`:
 
 **Traditional baseline vs Sentinel (new):**
 
-| Metric | Traditional (modelled) | Sentinel AI (measured sandbox) |
+| Metric | Traditional (modelled) | Adoption AI (measured sandbox) |
 |---|---|---|
 | MTTD | 3.08 min | 0.17 min |
 | MTTDx | 15.08 min | 0.0 min* |

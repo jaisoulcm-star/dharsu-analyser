@@ -2,7 +2,7 @@
   "name": "sentinel-demo-app",
   "version": "1.0.0",
   "private": true,
-  "description": "Fault-injectable Kubernetes workload for Sentinel AI recovery tests",
+  "description": "Fault-injectable Kubernetes workload for Adoption AI recovery tests",
   "scripts": {
     "start": "node server.js"
   },

@@ -1,6 +1,6 @@
-# Installing Sentinel AI for any Kubernetes application
+# Installing Adoption AI for any Kubernetes application
 
-Sentinel AI is an action plane for SigNoz and OpenTelemetry. It does not replace
+Adoption AI is an action plane for SigNoz and OpenTelemetry. It does not replace
 SigNoz dashboards; it consumes telemetry and Kubernetes evidence to create a
 bounded, auditable recovery workflow.
 

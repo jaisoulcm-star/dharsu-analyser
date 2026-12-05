@@ -1,4 +1,4 @@
-"""Offline and GenAI diagnosis evaluation framework for Sentinel AI."""
+"""Offline and GenAI diagnosis evaluation framework for Adoption AI."""
 
 from .cases import EVAL_CASES, EvalCase, EvalElement, select_cases
 from .baseline import (

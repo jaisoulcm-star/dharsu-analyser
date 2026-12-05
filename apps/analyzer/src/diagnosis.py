@@ -1,4 +1,4 @@
-"""Evidence-grounded Generative AI diagnosis engine for Sentinel AI.
+"""Evidence-grounded Generative AI diagnosis engine for Adoption AI.
 
 Analyzes six structured telemetry inputs:
 1. Incident description / signal
@@ -25,7 +25,7 @@ from .llm import LLMError, SentinelLLMClient
 
 ALLOWED_ACTIONS = {"scale", "restart", "rollback", "none"}
 
-SYSTEM_PROMPT = """You are Sentinel AI, a safety-first Site Reliability Engineering (SRE) diagnosis agent for Kubernetes and cloud services.
+SYSTEM_PROMPT = """You are Adoption AI, a safety-first Site Reliability Engineering (SRE) diagnosis agent for Kubernetes and cloud services.
 
 HOW YOU REASON
 - Analyze all provided signals: incident description, logs, metrics (latency, 5xx, CPU, memory, DB errors), Kubernetes events, recent deployment metadata, service dependencies, and historical incident records.

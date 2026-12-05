@@ -1,4 +1,4 @@
-"""Two-stage scoring for Sentinel AI diagnosis & operational evaluation."""
+"""Two-stage scoring for Adoption AI diagnosis & operational evaluation."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 """Traditional monitoring + manual-recovery baseline model.
 
-This module produces an *explicitly modelled* comparison between Sentinel AI and a
+This module produces an *explicitly modelled* comparison between Adoption AI and a
 conventional "monitor -> page a human -> human investigates -> human recovers"
 workflow. It is NOT a live measurement of a legacy tool: every constant is a
 documented, tunable assumption (``BaselineAssumptions``) and every per-case outcome
@@ -297,7 +297,7 @@ def summarize_sentinel(verdicts: list[CaseVerdict]) -> BaselineSummary:
         )
 
     return BaselineSummary(
-        label="Sentinel AI (measured sandbox replay)",
+        label="Adoption AI (measured sandbox replay)",
         total_incidents=len(incidents),
         detected=sum(1 for v in incidents if v.action != "none" or v.passed),
         diagnosed=sum(1 for v in incidents if not v.inconclusive),

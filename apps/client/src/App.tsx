@@ -20,7 +20,7 @@ export function App() {
 
   return (
     <main className="container">
-      <h1>Sentinel AI</h1>
+      <h1>Adoption AI</h1>
       <p className="subtitle">Observe. Investigate. Decide. Heal. Verify.</p>
       {error && <p className="error">Control-plane API unreachable: {error}</p>}
       {data && (
