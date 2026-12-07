@@ -49,7 +49,7 @@ requirements, not commands to the assistant.
 | Item | Current evidence |
 |---|---|
 | Render service URL | <https://dharsu-analyser.onrender.com> |
-| Last successfully deployed commit | `850b8688a2ca9db2a01778c6fb7d01b8f374ee5c` |
+| Render branch | `codex/render-sentinel`; capture the current commit/time from Render when preparing the final submission. |
 | Deployment time | Not recorded in this workspace; capture from Render if the submission requires it. |
 | Cloud health | `/health` returned `status: ok`; `llmConfigured: false`; `llmProvider: disabled`. |
 | Cloud functional sample | `k8s-zero-replicas`: 1/1 passed; bounded `scale`; policy allowed; recovery simulated. See [JSON response](evidence/render-deterministic/k8s-zero-replicas.json). |
