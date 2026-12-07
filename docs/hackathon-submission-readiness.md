@@ -13,7 +13,7 @@ assistant.
 | Safe recovery and verification | Recovery policy and simulator support bounded actions followed by fresh telemetry checks | The demo uses simulation. No live Kubernetes recovery has been verified. |
 | Dashboard and demo | Dashboard includes a rising-latency scenario and shows prediction evidence | The main local workflow needs only the API and dashboard. |
 | Evaluation | Offline fixture evaluation and optional GenAI comparison are available | Saved reports are historical deterministic/pattern-based evidence, not proof of live GenAI quality. |
-| Cloud deployment | The repository has a free Render Blueprint for the Analyzer component | The Analyzer is one component only; the Node API and dashboard are not deployed by that Blueprint. Verify the current deployment before submission. |
+| Cloud deployment | The Analyzer is live on Render Free at [dharsu-analyser.onrender.com](https://dharsu-analyser.onrender.com) from commit `48ad9af` | `/health` returned HTTP 200; one reported process-memory reading was 66.18 MB. This deploy does not include the Node API or dashboard. See [deployment evidence](evidence/render-deployment-48ad9af.md). |
 
 ## Before calling the submission complete
 
@@ -26,9 +26,9 @@ assistant.
 - [ ] Confirm whether the event expects a live Kubernetes demo. If it does,
   arrange a controlled test cluster and capture its recovery and verification;
   the current demo is simulated.
-- [ ] Confirm the cloud URL and health check for the current free Render
-  Analyzer deployment. No paid service or add-on is needed for the current
-  Blueprint.
+- [x] Confirm the cloud URL and health check for the current free Render
+  Analyzer deployment. Recheck the service before the demo because free
+  instances sleep while idle.
 - [ ] Add team details and check the event’s disclosure, attribution, format,
   demo-length, deadline, and scoring requirements.
 

@@ -6,6 +6,14 @@ diagnosis, and evaluation endpoints. It does not deploy the full dashboard/API/
 database stack or enable Kubernetes recovery. Recovery stays in `simulate`
 mode.
 
+## Current free deployment
+
+The current service is [dharsu-analyser.onrender.com](https://dharsu-analyser.onrender.com).
+Commit `48ad9af` is live on the Free plan. The `/health` endpoint returned HTTP
+200 after deployment; see [the recorded check](evidence/render-deployment-48ad9af.md).
+The service runs with GenAI disabled and does not need an API key for its health
+or deterministic diagnosis paths.
+
 ## Deploy
 
 1. Push this repository to a Git provider connected to your Render account.
