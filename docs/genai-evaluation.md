@@ -41,8 +41,13 @@ LLM_MODEL=gpt-4o-mini
 LLM_FALLBACK_MODEL=gpt-4o
 ```
 
-When `LLM_PROVIDER=disabled` or no credentials are set, Sentinel automatically
-uses deterministic diagnosis without errors.
+For a local no-key run, follow [Local Ollama setup](local-ollama-setup.md).
+The local demo uses `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL` pointing to the
+local Ollama service, and `LLM_MODEL=qwen2.5:3b`. Keep Ollama bound to localhost.
+
+When `LLM_PROVIDER=disabled`, or when no provider endpoint/credentials are
+configured, Sentinel uses deterministic diagnosis. The Render deployment is in
+this deterministic mode; the local Ollama model is not available to Render.
 
 ## Diagnosis Evaluation Suite (`apps/analyzer/src/eval/`)
 
@@ -68,6 +73,9 @@ uv run python -m src.eval --mode deterministic --strict
 # Compare deterministic baseline vs GenAI diagnosis with LLM judge
 LLM_BASE_URL=https://api.openai.com/v1 LLM_API_KEY=sk-... LLM_MODEL=gpt-4o-mini \
   uv run python -m src.eval --mode compare --judge
+
+# Local Ollama: use the settings in apps/analyzer/.env; no hosted API key needed
+uv run python -m src.eval --mode compare --cases k8s-zero-replicas
 ```
 
 ### Run from API or Dashboard

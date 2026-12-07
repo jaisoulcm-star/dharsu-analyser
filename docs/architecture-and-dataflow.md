@@ -15,8 +15,8 @@ flowchart LR
 
   Api -->|"POST /investigate\nPOST /eval/run\nPOST /eval/benchmark"| Analyzer["FastAPI Analyzer (:8001)\nOpenAPI /docs, 6-Agent Pipeline"]
 
-  Analyzer -->|"REST v1beta generateContent\nGEMINI_API_KEY"| Gemini["Google Gemini\n(gemini-2.5-flash / pro)"]
-  Analyzer -->|"Circuit Breaker / Fallback"| Det["Deterministic RCA\nWeighted Priors & Evidence"]
+  Analyzer -->|"Configured LLM provider"| LLM["Local Ollama (Qwen2.5:3b)\nor hosted Gemini / OpenAI-compatible / Bedrock"]
+  Analyzer -->|"No provider / safe fallback"| Det["Deterministic RCA\nWeighted Priors & Evidence"]
   Analyzer -->|"Bounded Recovery\n(Simulated / Sandbox / Live)"| K8s["Kubernetes / Sandbox Controller\nScale, Restart, Rollback + Policy Guard"]
   K8s -->|"Readiness & Fresh Metrics Check"| Analyzer
 ```
@@ -29,7 +29,7 @@ sequenceDiagram
   participant Sim as Workload / Simulator
   participant API as Fastify API (:4000)
   participant Ana as FastAPI Analyzer (:8001)
-  participant AI as Gemini AI / Deterministic RCA
+  participant AI as Configured LLM / Deterministic RCA
   participant Gate as Safety & Approval Gate
   participant Exec as Bounded Executor (Sandbox / K8s)
 
@@ -61,7 +61,7 @@ sequenceDiagram
 |---|---|---|
 | 1 | `MonitoringAgent` | Collects live rolling telemetry, time-series history, logs, deploys, K8s status, and MCP context. |
 | 2 | `AnomalyDetectionAgent` | Runs threshold rules, MAD modified Z-score statistical detection, linear slope forecasting, and dependency blast-radius calculation. |
-| 3 | `RootCauseAnalysisAgent` | Invokes Google Gemini (`v1beta` `generateContent`) with circuit-breaker retry logic and deterministic weighted fallback + prompt-injection defense. |
+| 3 | `RootCauseAnalysisAgent` | Uses the configured LLM (locally, Ollama with Qwen2.5:3b) with circuit-breaker retry logic and deterministic weighted fallback + prompt-injection defense. |
 | 4 | `RecoveryPlanningAgent` | Maps diagnosed root cause to bounded remediation (`scale`, `restart`, `rollback`, or `none`) within CRD `RemediationPolicy` bounds. |
 | 5 | `SafetyApprovalAgent` | Enforces namespace allowlists, production freeze, read-only `viewer` rejection, identifier regex, replica bounds, and `RecoveryLoopGuard`. |
 | 6 | `RecoveryVerificationAgent` | Compares before vs. after availability, latency, error rate, CPU, memory, and DB errors before allowing incident closure. |
@@ -69,6 +69,7 @@ sequenceDiagram
 ## Architecture Decisions & Trade-Offs
 
 - **Dual Control Plane + Analyzer Separation (Fastify + FastAPI):** TypeScript/Fastify handles low-latency streaming telemetry ingestion, simulation loops, WebSocket/polling UI snapshots, RBAC, and SHA-256 audit chaining, while Python/FastAPI runs statistical MAD anomaly math, Pydantic-validated GenAI client logic, OpenAPI Swagger specs, and async evaluation/benchmarking.
-- **Deterministic Offline Fallback:** External AI keys (`GEMINI_API_KEY`) remain optional; when unset or rate-limited, the circuit breaker transitions smoothly to weighted deterministic RCA and clearly flags `isGeminiGenerated: false` in both API payloads and the UI.
+- **Local and Hosted AI Choices:** The local demo uses Ollama with Qwen2.5:3b and needs no hosted API key. Render remains in deterministic mode; a model running on a developer's computer is not exposed to the cloud service. Hosted model providers can be configured separately when an authorized credential is available.
+- **Deterministic Offline Fallback:** When no provider is configured or a provider fails, the circuit breaker transitions to weighted deterministic RCA. Responses identify the configured provider/mode rather than claiming Gemini output when another provider is used.
 - **Simulation Sandbox Safety:** Controlled failure simulations never alter real infrastructure in `production` namespaces (HTTP `403` blocked) and cleanly reset the rolling 15-second SLO window on bounded heal so verification reads fresh post-recovery traffic without erasing 30-minute chart history.
 

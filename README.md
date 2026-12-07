@@ -73,6 +73,8 @@ Copy-Item apps/analyzer/.env.example apps/analyzer/.env
 ```
 
 The defaults are deliberately safe: `EXECUTION_MODE=simulate` and `KUBECTL_ENABLED=false`.
+For a no-key local GenAI setup with Ollama, see [Local Ollama setup](docs/local-ollama-setup.md).
+For the recorded zero-replica demo, see [Demo walkthrough](docs/demo-walkthrough.md).
 
 ### 2. Start Postgres and Redis
 

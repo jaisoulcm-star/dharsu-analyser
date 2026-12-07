@@ -14,11 +14,14 @@ import json
 from pathlib import Path
 import sys
 
+from dotenv import load_dotenv
+
 from .cases import EVAL_CASES
 from .runner import evaluate_cases
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     parser = argparse.ArgumentParser(description="Run Adoption AI diagnosis evaluation suite")
     parser.add_argument("--list", action="store_true", help="List available evaluation cases")
     parser.add_argument("--mode", choices=["deterministic", "genai", "compare"], default="deterministic")
