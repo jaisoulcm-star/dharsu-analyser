@@ -1,27 +1,28 @@
 # Project Sentinel Architecture & Data Flow
 
-Project Sentinel is an Autonomous Operations and Self-Healing Infrastructure System composed of a Next.js command console, a Fastify control plane and telemetry store, a FastAPI multi-agent AI analyzer, and Kubernetes / OpenTelemetry observability integrations.
+The primary profile is a small software-based prediction app: a Next.js
+dashboard sends telemetry to a Fastify API, which keeps bounded in-memory
+history and estimates trends. It runs without a model server, database, Redis,
+Python, Kubernetes, or telemetry exporter. The additional services below belong
+to the repository's optional operations and recovery features.
 
 ## High-Level System Architecture
 
 ```mermaid
 flowchart LR
-  User["Operator / SRE Browser"] --> Dash["Next.js Console (:3000)\n16 Views & SVG Topology\nProxy: /api/[...path]"]
-  Dash -->|"X-API-Key / X-Sentinel-Role"| Api["Fastify Control Plane (:4000)\nTelemetry Window, Anomaly Detector\n10 Failure Simulators, RBAC, SHA-256 Audit"]
+  User["Browser"] --> Dash["Next.js Dashboard"]
+  Dash --> Api["Fastify API\nBounded telemetry + trend prediction"]
+  Workload["Application / Simulation"] -->|"POST /api/telemetry/ingest"| Api
+  Api -->|"Snapshot + prediction warning"| Dash
 
-  Workload["Microservices / Ride Demo\nOTel SDK Metrics, Logs, Heartbeats"] -->|"POST /api/telemetry/ingest"| Api
-  SigNoz["SigNoz / Alerting\nOTLP Traces, Metrics & Webhooks"] -->|"POST /api/alerts/signoz"| Api
-  Api <-->|"PostgreSQL Persistence"| Pg[("PostgreSQL / Memory Fallback")]
-
-  Api -->|"POST /investigate\nPOST /eval/run\nPOST /eval/benchmark"| Analyzer["FastAPI Analyzer (:8001)\nOpenAPI /docs, 6-Agent Pipeline"]
-
-  Analyzer -->|"Configured LLM provider"| LLM["Local Ollama (Qwen2.5:3b)\nor hosted Gemini / OpenAI-compatible / Bedrock"]
-  Analyzer -->|"No provider / safe fallback"| Det["Deterministic RCA\nWeighted Priors & Evidence"]
-  Analyzer -->|"Bounded Recovery\n(Simulated / Sandbox / Live)"| K8s["Kubernetes / Sandbox Controller\nScale, Restart, Rollback + Policy Guard"]
-  K8s -->|"Readiness & Fresh Metrics Check"| Analyzer
+  Api -. "Optional persistence" .-> Pg[("PostgreSQL")]
+  Api -. "Optional investigation queue" .-> Redis[("Redis")]
+  Api -. "Optional diagnosis" .-> Analyzer["FastAPI Analyzer"]
+  Analyzer -. "Optional model provider" .-> LLM["Ollama / hosted model"]
+  Analyzer -. "Optional guarded recovery" .-> K8s["Kubernetes"]
 ```
 
-## Autonomous Self-Healing Data Flow
+## Optional incident investigation and recovery flow
 
 ```mermaid
 sequenceDiagram
@@ -68,8 +69,9 @@ sequenceDiagram
 
 ## Architecture Decisions & Trade-Offs
 
-- **Dual Control Plane + Analyzer Separation (Fastify + FastAPI):** TypeScript/Fastify handles low-latency streaming telemetry ingestion, simulation loops, WebSocket/polling UI snapshots, RBAC, and SHA-256 audit chaining, while Python/FastAPI runs statistical MAD anomaly math, Pydantic-validated GenAI client logic, OpenAPI Swagger specs, and async evaluation/benchmarking.
-- **Local and Hosted AI Choices:** The local demo uses Ollama with Qwen2.5:3b and needs no hosted API key. Render remains in deterministic mode; a model running on a developer's computer is not exposed to the cloud service. Hosted model providers can be configured separately when an authorized credential is available.
+- **Small default runtime:** The core prediction path uses Fastify and in-memory storage. Median/MAD values flag unusual samples; a linear trend estimates time to a limit. There are no downloaded weights or inference framework.
+- **Optional analyzer:** Python/FastAPI supports diagnosis and offline evaluation. Ollama and hosted model providers are optional and disabled by default.
+- **Optional persistence and queue:** Postgres and Redis load only when their connection URLs are configured. Without them, the app uses a direct in-process flow and bounded in-memory data.
 - **Deterministic Offline Fallback:** When no provider is configured or a provider fails, the circuit breaker transitions to weighted deterministic RCA. Responses identify the configured provider/mode rather than claiming Gemini output when another provider is used.
 - **Simulation Sandbox Safety:** Controlled failure simulations never alter real infrastructure in `production` namespaces (HTTP `403` blocked) and cleanly reset the rolling 15-second SLO window on bounded heal so verification reads fresh post-recovery traffic without erasing 30-minute chart history.
 

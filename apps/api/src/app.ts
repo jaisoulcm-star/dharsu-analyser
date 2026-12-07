@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import { z } from "zod";
-import { IncidentStore, makeTimelineEvent } from "./store.js";
+import { IncidentStore, makeTimelineEvent, TelemetryCapacityError } from "./store.js";
 import {
   activeTraceContextFields,
   agentRuns,
@@ -52,6 +52,7 @@ import type { Incident, Investigation, KubernetesOverview, ProbeTarget, Promethe
 import { WorkflowQueue } from "./queue.js";
 
 const severitySchema = z.enum(["critical", "high", "medium", "low"]);
+const maxActiveSimulations = Math.max(1, Math.min(5, Number(process.env.MAX_ACTIVE_SIMULATIONS ?? 3) || 3));
 const createIncidentSchema = z.object({
   title: z.string().min(4).max(200),
   severity: severitySchema.default("high"),
@@ -94,6 +95,7 @@ const simulationStartSchema = z.object({
     "high_cpu",
     "high_memory",
     "high_latency",
+    "latency_ramp",
     "http_5xx",
     "db_connection_failure",
     "heartbeat_loss",
@@ -655,7 +657,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
 
   app.addHook("onResponse", async (request, reply) => {
     const started = (request as unknown as { __startPerf?: number }).__startPerf ?? performance.now();
-    const route = request.routeOptions?.url || request.url.split("?")[0];
+    const route = request.routeOptions?.url || "unmatched";
     if (route !== "/metrics") {
       recordApiHttpMetric(route, request.method, reply.statusCode, performance.now() - started);
     }
@@ -1413,6 +1415,12 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
       });
       return reply.code(403).send({ error: `Simulations are forbidden in namespace '${parsed.data.namespace}'` });
     }
+    if (!store.canTrackService(parsed.data.service)) {
+      return reply.code(429).send({ error: "Sentinel reached its configured service limit", maxServices: Number(process.env.TELEMETRY_MAX_SERVICES ?? 32) });
+    }
+    if (!simulations.isActive(parsed.data.service) && simulations.list().length >= maxActiveSimulations) {
+      return reply.code(429).send({ error: "Sentinel reached its active simulation limit", maxActiveSimulations });
+    }
     const sim = await simulations.start({
       scenario: parsed.data.scenario as SimulationScenario,
       service: parsed.data.service,
@@ -1476,6 +1484,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
     if (!auth) return;
     const parsed = simulationServiceSchema.safeParse(request.body ?? {});
     if (!parsed.success || !parsed.data.service) return reply.code(400).send({ error: "Missing service for simulation heal" });
+    if (!store.canTrackService(parsed.data.service)) return reply.code(429).send({ error: "Sentinel reached its configured service limit" });
     const existed = await simulations.heal(parsed.data.service);
     store.appendLog({
       level: "info",
@@ -1586,8 +1595,13 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
   app.post("/api/telemetry/ingest", async (request, reply) => {
     const parsed = telemetryIngestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid telemetry sample", details: parsed.error.flatten() });
-    const { health, autoIncident } = await processTelemetryAndMaybeAlert(parsed.data);
-    return reply.code(202).send({ health, autoIncidentId: autoIncident?.id ?? null });
+    try {
+      const { health, autoIncident } = await processTelemetryAndMaybeAlert(parsed.data);
+      return reply.code(202).send({ health, autoIncidentId: autoIncident?.id ?? null });
+    } catch (error) {
+      if (error instanceof TelemetryCapacityError) return reply.code(429).send({ error: error.message });
+      throw error;
+    }
   });
 
   app.post("/api/alerts/signoz", async (request, reply) => {

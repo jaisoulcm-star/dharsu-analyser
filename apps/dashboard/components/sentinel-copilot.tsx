@@ -214,7 +214,7 @@ export function OutageAlertToast({
       ? {
           key: `pred:${predictiveWarning.service}:${predictiveWarning.detail}`,
           isPredictive: true,
-          title: `${predictiveWarning.service} Pre-Crash Warning`,
+          title: `${predictiveWarning.service} ML prediction`,
           service: predictiveWarning.service,
           severity: predictiveWarning.severity,
           detail: predictiveWarning.detail,

@@ -1,87 +1,60 @@
-# Generative AI Diagnosis & Evaluation
+# Optional diagnosis and evaluation
 
-Adoption AI pairs deterministic Kubernetes/telemetry ranking with an optional,
-evidence-grounded Generative AI diagnosis layer and an offline/online evaluation
-harness.
+The low-memory prediction workflow does not need a language model. The optional
+FastAPI analyzer adds evidence-based root cause diagnosis, bounded recovery
+planning, and fixture evaluation. It can use deterministic diagnosis without a
+provider or connect to a remote GenAI provider when one is configured. No model
+is downloaded to the computer.
 
-## How Generative AI Diagnosis Works
+## Run deterministic evaluation
 
-1. **Deterministic Statistical/Signature Prior (`apps/analyzer/src/diagnosis.py`)**
-   - Ranks candidate root causes (`deployment_zero_replicas`, `crash_loop_backoff`,
-     `oom_killed_memory_limit`, `image_pull_backoff`, `readiness_probe_failure`,
-     `scheduling_insufficient_resources`, `service_slo_overload`, or
-     `insufficient_evidence`) from Kubernetes deployment/pod/event/log state and
-     live SLO telemetry.
-2. **Prompt-Hardened GenAI Reasoning (`apps/analyzer/src/llm.py`)**
-   - Supports OpenAI-compatible endpoints (OpenAI, Gemini OpenAI-compat, vLLM,
-     LiteLLM, OpenRouter), Ollama, and optional AWS Bedrock Converse.
-   - Enforces an explicit **untrusted-data boundary** so adversarial prompt
-     injections inside pod logs or Kubernetes events cannot override policy or
-     suggest unsafe actions.
-   - Bounds LLM confidence (`min(prior_confidence + 0.15, llm_confidence)`) and
-     supports `"inconclusive": true` when evidence is missing.
-   - Uses a per-primary **circuit breaker** and **fallback LLM** on transient
-     errors (`429`, `5xx`, timeouts), automatically stripping `temperature` if a
-     model rejects it, and failing safe to deterministic mode on invalid output.
-3. **Bounded Safety & Action Allowlist (`apps/analyzer/src/workflow.py`)**
-   - Regardless of LLM reasoning, Sentinel only allows `scale`, `restart`,
-     `rollback`, or `none`, enforced by namespace allowlists and
-     `RemediationPolicy` CRDs.
+From `apps/analyzer`:
 
-## Configure an LLM Provider
-
-Set these environment variables in `apps/analyzer/.env` (or via Helm
-`analyzer.llm` / `sentinel-cloud-llm` Secret):
-
-```env
-LLM_PROVIDER=openai
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=sk-...
-LLM_MODEL=gpt-4o-mini
-LLM_FALLBACK_MODEL=gpt-4o
+```sh
+uv sync
+uv run python -m src.eval --list
+uv run python -m src.eval --mode deterministic --strict
 ```
 
-For a local no-key run, follow [Local Ollama setup](local-ollama-setup.md).
-The local demo uses `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL` pointing to the
-local Ollama service, and `LLM_MODEL=qwen2.5:3b`. Keep Ollama bound to localhost.
+This replays saved fixtures and checks diagnosis and safety rules. It does not
+call a model or a Kubernetes cluster.
 
-When `LLM_PROVIDER=disabled`, or when no provider endpoint/credentials are
-configured, Sentinel uses deterministic diagnosis. The Render deployment is in
-this deterministic mode; the local Ollama model is not available to Render.
+## Optional live Gemini comparison
 
-## Diagnosis Evaluation Suite (`apps/analyzer/src/eval/`)
+First revoke any provider key that was previously shared in chat and create a
+replacement. Store the replacement only in the ignored `apps/analyzer/.env`
+file or a secret manager. Do not paste credentials into chat, command history,
+or tracked files.
 
-Every case replays recorded Kubernetes, telemetry, and MCP fixtures without
-requiring a live cluster, scoring:
+Configure the local analyzer environment:
 
-- **Fixed checks:** safe allowlist compliance, expected vs forbidden actions,
-  policy blocking/escalation, and inconclusive calibration.
-- **Element verification:** offline regex matching, or semantic grading via
-  `--judge` (LLM-as-Judge).
+```env
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=<store the fresh key locally>
+SENTINEL_API_URL=http://localhost:4000
+EXECUTION_MODE=simulate
+KUBECTL_ENABLED=false
+```
 
-### Run from CLI
+Leave `GEMINI_MODEL` blank to use the analyzer default, or set it to a model
+available to your provider account. Provider availability, quotas, and prices
+can change; check them before running a live evaluation. A live request can use
+provider quota or cost money.
 
-```bash
-cd apps/analyzer
+Then run the analyzer and select **AI Evals** in the dashboard, or run:
 
-# List all benchmark cases
-uv run python -m src.eval --list
-
-# Offline deterministic CI suite (no API keys required)
-uv run python -m src.eval --mode deterministic --strict
-
-# Compare deterministic baseline vs GenAI diagnosis with LLM judge
-LLM_BASE_URL=https://api.openai.com/v1 LLM_API_KEY=sk-... LLM_MODEL=gpt-4o-mini \
-  uv run python -m src.eval --mode compare --judge
-
-# Local Ollama: use the settings in apps/analyzer/.env; no hosted API key needed
+```sh
 uv run python -m src.eval --mode compare --cases k8s-zero-replicas
 ```
 
-### Run from API or Dashboard
+The saved report should identify whether the GenAI path was configured and
+which model answered. Do not describe deterministic fallback results as live
+GenAI output. Use `/llm/status` to check configuration; it reports whether a
+key is present without returning the key.
 
-- `GET /api/llm/status` — inspect configured provider/model and circuit breaker state.
-- `GET /api/evals` — list benchmark cases and latest evaluation report.
-- `POST /api/evals/run` — trigger `deterministic`, `genai`, or `compare` evaluation.
-- Open **AI Evals** in the Sentinel Dashboard to run evaluations interactively.
+## Limits of the saved evidence
 
+The committed reports under `docs/evidence/` are historical, deterministic or
+pattern-scored fixture runs. They are not live GenAI evaluations, independent
+model-judge reviews, or live Kubernetes recoveries. Capture a fresh report for
+any claim about a live provider or cluster.

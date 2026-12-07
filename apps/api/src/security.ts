@@ -253,8 +253,11 @@ export class AuthAttemptTracker {
 /** Sliding-window IP rate limiter protecting control-plane endpoints. */
 export class RateLimiter {
   private readonly hits = new Map<string, number[]>();
+  private readonly maxPerMinute: number;
 
-  constructor(private readonly maxPerMinute = Number(process.env.SENTINEL_RATE_LIMIT_PER_MIN ?? 600)) {}
+  constructor(maxPerMinute = Number(process.env.SENTINEL_RATE_LIMIT_PER_MIN ?? 600)) {
+    this.maxPerMinute = Number.isFinite(maxPerMinute) ? Math.max(1, Math.min(10_000, Math.floor(maxPerMinute))) : 600;
+  }
 
   limit(): number {
     return this.maxPerMinute;
@@ -263,7 +266,15 @@ export class RateLimiter {
   allow(ip: string): boolean {
     const now = Date.now();
     const cutoff = now - 60_000;
-    const recent = (this.hits.get(ip) ?? []).filter((ts) => ts > cutoff);
+    let bucket = this.hits.get(ip);
+    if (!bucket && this.hits.size >= 512) {
+      for (const [knownIp, knownBucket] of this.hits.entries()) {
+        if (!knownBucket.length || knownBucket[knownBucket.length - 1]! <= cutoff) this.hits.delete(knownIp);
+      }
+      if (this.hits.size >= 512) return false;
+    }
+    bucket ??= [];
+    const recent = bucket.filter((ts) => ts > cutoff);
     if (recent.length >= this.maxPerMinute) {
       this.hits.set(ip, recent);
       return false;

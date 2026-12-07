@@ -10,25 +10,6 @@ import time
 from collections import defaultdict
 
 from opentelemetry import metrics, trace
-from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-
-
-RESOURCE = Resource.create(
-    {
-        SERVICE_NAME: os.getenv("OTEL_SERVICE_NAME", "sentinel-analyzer"),
-        SERVICE_VERSION: "0.2.0",
-        "k8s.namespace.name": os.getenv("POD_NAMESPACE", "sentinel-system"),
-        "deployment.environment": os.getenv("ENVIRONMENT", "development"),
-    }
-)
-
 _LOCK = threading.Lock()
 _STARTED_AT = time.monotonic()
 _HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0, 30.0)
@@ -170,7 +151,29 @@ def configure_telemetry(app: object) -> None:
     metric_endpoint = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "").strip() or (
         trace_endpoint.replace("/v1/traces", "/v1/metrics") if trace_endpoint else ""
     )
-    provider = TracerProvider(resource=RESOURCE)
+    if not trace_endpoint and not metric_endpoint:
+        return
+
+    # The API-only prediction path does not load the SDK, exporters, or
+    # framework instrumentation unless a collector is explicitly configured.
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    resource = Resource.create(
+        {
+            SERVICE_NAME: os.getenv("OTEL_SERVICE_NAME", "sentinel-analyzer"),
+            SERVICE_VERSION: "0.2.0",
+            "k8s.namespace.name": os.getenv("POD_NAMESPACE", "sentinel-system"),
+            "deployment.environment": os.getenv("ENVIRONMENT", "development"),
+        }
+    )
+    provider = TracerProvider(resource=resource)
     if trace_endpoint:
         try:
             provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=trace_endpoint, timeout=2.0)))
@@ -189,7 +192,7 @@ def configure_telemetry(app: object) -> None:
             ]
         except Exception:
             readers = []
-    metrics.set_meter_provider(MeterProvider(resource=RESOURCE, metric_readers=readers))
+    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=readers))
     FastAPIInstrumentor.instrument_app(app)  # type: ignore[arg-type]
 
 

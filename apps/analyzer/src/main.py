@@ -58,6 +58,7 @@ configure_telemetry(app)
 _LAST_EVAL_RESULT: dict[str, Any] | None = None
 _LAST_BENCHMARK_RESULT: dict[str, Any] | None = None
 _RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+_MAX_RATE_LIMIT_CLIENTS = 512
 
 
 def _log_event(event: str, **fields: Any) -> None:
@@ -99,7 +100,18 @@ async def structured_logging_and_rate_limit(request: Request, call_next: Any) ->
     limit = int(os.getenv("SENTINEL_RATE_LIMIT_PER_MIN", "600"))
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
-    bucket = _RATE_BUCKETS[client_ip]
+    bucket = _RATE_BUCKETS.get(client_ip)
+    if bucket is None and len(_RATE_BUCKETS) >= _MAX_RATE_LIMIT_CLIENTS:
+        for stale_ip, stale_bucket in list(_RATE_BUCKETS.items()):
+            while stale_bucket and (now - stale_bucket[0]) > 60.0:
+                stale_bucket.popleft()
+            if not stale_bucket:
+                _RATE_BUCKETS.pop(stale_ip, None)
+        if len(_RATE_BUCKETS) >= _MAX_RATE_LIMIT_CLIENTS:
+            return JSONResponse(status_code=429, content={"error": "Rate limit capacity reached", "retryAfterSeconds": 60})
+        bucket = _RATE_BUCKETS[client_ip]
+    elif bucket is None:
+        bucket = _RATE_BUCKETS[client_ip]
     while bucket and (now - bucket[0]) > 60.0:
         bucket.popleft()
     if len(bucket) >= limit and request.url.path not in {"/health", "/metrics", "/docs", "/openapi.json"}:

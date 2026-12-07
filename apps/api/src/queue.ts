@@ -1,4 +1,4 @@
-import { Queue, Worker } from "bullmq";
+import type { Queue, Worker } from "bullmq";
 import type { Incident } from "./types.js";
 
 /**
@@ -8,23 +8,13 @@ import type { Incident } from "./types.js";
 export class WorkflowQueue {
   private readonly queue?: Queue<{ incident: Incident }>;
   private readonly worker?: Worker<{ incident: Incident }>;
+  private initialization?: Promise<boolean>;
+  private readonly redisUrl = process.env.REDIS_URL?.trim();
 
-  constructor(private readonly onFallback: (incident: Incident) => Promise<void>) {
-    const redisUrl = process.env.REDIS_URL;
-    if (redisUrl) {
-      const parsed = new URL(redisUrl);
-      const connection = { host: parsed.hostname, port: Number(parsed.port || 6379), maxRetriesPerRequest: null };
-      this.queue = new Queue("sentinel-investigations", { connection });
-      this.worker = new Worker(
-        "sentinel-investigations",
-        async (job) => this.onFallback(job.data.incident),
-        { connection, concurrency: 2 }
-      );
-    }
-  }
+  constructor(private readonly onFallback: (incident: Incident) => Promise<void>) {}
 
   async dispatch(incident: Incident): Promise<"queued" | "direct"> {
-    if (this.queue) {
+    if (await this.ensureQueue() && this.queue) {
       try {
         await this.queue.add("investigate", { incident }, {
           jobId: `${incident.id}-${incident.status}-${incident.approval?.status ?? "init"}-${Date.now()}`,
@@ -41,7 +31,32 @@ export class WorkflowQueue {
   }
 
   async close(): Promise<void> {
+    await this.initialization;
     await this.worker?.close();
     await this.queue?.close();
+  }
+
+  private async ensureQueue(): Promise<boolean> {
+    if (this.queue) return true;
+    if (!this.redisUrl) return false;
+    const redisUrl = this.redisUrl;
+    this.initialization ??= (async () => {
+      try {
+        const { Queue, Worker } = await import("bullmq");
+        const parsed = new URL(redisUrl);
+        const connection = { host: parsed.hostname, port: Number(parsed.port || 6379), maxRetriesPerRequest: null };
+        const queue = new Queue<{ incident: Incident }>("sentinel-investigations", { connection });
+        const worker = new Worker<{ incident: Incident }>(
+          "sentinel-investigations",
+          async (job) => this.onFallback(job.data.incident),
+          { connection, concurrency: 2 }
+        );
+        Object.assign(this, { queue, worker });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    return this.initialization;
   }
 }

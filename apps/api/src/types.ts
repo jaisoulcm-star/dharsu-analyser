@@ -10,6 +10,7 @@ export type SimulationScenario =
   | "high_cpu"
   | "high_memory"
   | "high_latency"
+  | "latency_ramp"
   | "http_5xx"
   | "db_connection_failure"
   | "heartbeat_loss"

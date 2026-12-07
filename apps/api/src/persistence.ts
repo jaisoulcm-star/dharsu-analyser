@@ -1,4 +1,4 @@
-import { Pool, type PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { AuditEntry, Incident, PostIncidentReport, SentinelSettings } from "./types.js";
 
 export type PersistedTelemetry = {
@@ -40,9 +40,11 @@ export class PostgresPersistence {
 
   async start(): Promise<boolean> {
     if (process.env.PERSISTENCE_ENABLED === "false") return false;
-    const connectionString = process.env.DATABASE_URL ?? this.connectionStringFromParts() ?? "postgresql://sentinel:sentinel@localhost:5432/sentinel";
     const configuredDb = Boolean(process.env.DATABASE_URL || process.env.POSTGRES_HOST);
+    if (!configuredDb && process.env.PERSISTENCE_ENABLED !== "true") return false;
+    const connectionString = process.env.DATABASE_URL ?? this.connectionStringFromParts() ?? "postgresql://sentinel:sentinel@localhost:5432/sentinel";
     const maxAttempts = Math.max(1, Number(process.env.SENTINEL_PG_CONNECT_RETRIES ?? (configuredDb ? 12 : 1)));
+    const { Pool } = await import("pg");
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const candidate = new Pool({ connectionString, max: 3, connectionTimeoutMillis: 1200 });
       try {

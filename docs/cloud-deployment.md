@@ -22,7 +22,7 @@ Adoption AI supports production cloud deployment on **AWS EKS**, **GCP GKE**,
    LLM credentials, and optional managed database URL:
 
    ```bash
-   cp .env.cloud.example .env.cloud
+   [ -f .env.cloud ] || cp .env.cloud.example .env.cloud
    ```
 
 2. Run the idempotent bootstrap script:
@@ -73,7 +73,7 @@ helm upgrade --install sentinel ./charts/sentinel-ai \
 ## Option 3: Production Docker Compose (Cloud VM)
 
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 # Set POSTGRES_PASSWORD, GEMINI_API_KEY (or LLM_PROVIDER/LLM_API_KEY), SENTINEL_API_KEY in .env
 docker compose -f docker-compose.prod.yml up -d --build
 ```

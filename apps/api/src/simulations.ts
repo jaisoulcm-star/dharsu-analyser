@@ -15,6 +15,8 @@ export interface SimulationProfile {
   rps: number;
   logMessage: string;
   emitHeartbeat: boolean;
+  latencyIncreasePerSampleMs?: number;
+  sampleIntervalMs?: number;
 }
 
 export const SIMULATION_PROFILES: Record<SimulationScenario, SimulationProfile> = {
@@ -107,6 +109,23 @@ export const SIMULATION_PROFILES: Record<SimulationScenario, SimulationProfile> 
     rps: 34,
     logMessage: "WARN http: upstream dependency response took 3350ms (p95 SLO breached)",
     emitHeartbeat: true
+  },
+  latency_ramp: {
+    scenario: "latency_ramp",
+    label: "ML prediction: rising latency",
+    severity: "medium",
+    description: "Gradually rising API latency forecast before it reaches the SLO limit",
+    latencyMs: 1500,
+    success: true,
+    status: 200,
+    cpuPercent: 42,
+    memoryPercent: 48,
+    dbErrorRate: 0,
+    rps: 28,
+    logMessage: "INFO http: API latency rising gradually; requests remain successful",
+    emitHeartbeat: true,
+    latencyIncreasePerSampleMs: 50,
+    sampleIntervalMs: 10_000
   },
   http_5xx: {
     scenario: "http_5xx",
@@ -232,7 +251,7 @@ export class SimulationManager {
       await this.callbacks.onEmitSample({
         service: input.service,
         namespace: input.namespace,
-        latencyMs: Math.max(20, profile.latencyMs + jitter),
+        latencyMs: Math.max(20, profile.latencyMs + (profile.latencyIncreasePerSampleMs ?? 0) * i + jitter),
         success: profile.success,
         status: profile.status,
         kind: "request",
@@ -248,10 +267,11 @@ export class SimulationManager {
     const interval = setInterval(() => {
       if (!state.active) return;
       const jitter = Math.round((Math.random() - 0.5) * 220);
+      const sampleIndex = state.samplesEmitted;
       void this.callbacks.onEmitSample({
         service: input.service,
         namespace: input.namespace,
-        latencyMs: Math.max(20, profile.latencyMs + jitter),
+        latencyMs: Math.max(20, profile.latencyMs + (profile.latencyIncreasePerSampleMs ?? 0) * sampleIndex + jitter),
         success: profile.success,
         status: profile.status,
         kind: profile.emitHeartbeat ? "request" : "request",
@@ -262,7 +282,7 @@ export class SimulationManager {
         logLine: profile.logMessage
       });
       state.samplesEmitted += 1;
-    }, 2_000);
+    }, profile.sampleIntervalMs ?? 2_000);
     interval.unref();
     this.timers.set(input.service, interval);
     return state;

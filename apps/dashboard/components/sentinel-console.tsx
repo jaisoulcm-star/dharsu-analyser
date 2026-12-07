@@ -66,6 +66,7 @@ type SimulationScenario =
   | "high_cpu"
   | "high_memory"
   | "high_latency"
+  | "latency_ramp"
   | "http_5xx"
   | "db_connection_failure"
   | "heartbeat_loss"
@@ -95,6 +96,12 @@ type AnomalyAlert = {
   detail: string;
   detectedAt: string;
 };
+
+function anomalyLabel(type: AnomalyAlert["detectionType"]): string {
+  if (type === "predictive-ai") return "ML prediction";
+  if (type === "statistical-anomaly") return "Statistical anomaly";
+  return "Threshold alert";
+}
 
 type EvalCaseSummary = {
   id: string;
@@ -386,6 +393,7 @@ const SCENARIO_LIST: Array<{ id: SimulationScenario; label: string; description:
   { id: "high_cpu", label: "4. High CPU utilization", description: "95.5% CPU saturation + event-loop lag" },
   { id: "high_memory", label: "5. High memory utilization", description: "93.4% memory leak / OOM risk" },
   { id: "high_latency", label: "6. Increased API latency", description: "3350ms p95 upstream latency spike" },
+  { id: "latency_ramp", label: "ML prediction: rising latency", description: "Forecast a gradual SLO breach before latency crosses the limit" },
   { id: "http_5xx", label: "7. High HTTP 5xx error rate", description: "502 gateway error storm" },
   { id: "db_connection_failure", label: "8. Database connection failure", description: "Postgres pool exhaustion / ECONNREFUSED" },
   { id: "heartbeat_loss", label: "9. Service heartbeat loss", description: "Stale heartbeat triggers watchdog" },
@@ -589,7 +597,7 @@ export function SentinelConsole() {
   const [traceServiceFilter, setTraceServiceFilter] = useState("");
   const [selectedTrace, setSelectedTrace] = useState<TempoTraceDetail | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [simScenario, setSimScenario] = useState<SimulationScenario>("high_latency");
+  const [simScenario, setSimScenario] = useState<SimulationScenario>("latency_ramp");
   const [simService, setSimService] = useState("driver-service");
   const [simNamespace, setSimNamespace] = useState("demo");
   const [role, setRole] = useState<"admin" | "operator" | "viewer">("operator");
@@ -1107,7 +1115,7 @@ export function SentinelConsole() {
       ) : <>
 
         {apiError && <div className="banner" style={{ borderColor: "#f87171", background: "#fff5f5" }}><span className="banner-icon"><Icon name="alert" size={17} /></span><span><b>API Error:</b> {apiError} — showing last received state while retrying.</span><button onClick={() => { void load(); void loadK8s(); }}>Retry now <Icon name="arrow" size={15} /></button></div>}
-        {view === "command" && <div className="banner"><span className="banner-icon"><Icon name="spark" size={17} /></span><span>{active.id ? <><b>{active.status.toUpperCase()}:</b> {active.title} in <code>{active.service}</code></> : <><b>System nominal:</b> trigger any of the 10 failure simulations to watch auto-detection, Gemini diagnosis, healing, and verification.</>}</span><button onClick={() => active.id ? selectIncident(active) : navigate("simulations")}>{active.id ? "Inspect incident" : "Launch simulation"} <Icon name="arrow" size={15} /></button></div>}
+        {view === "command" && <div className="banner"><span className="banner-icon"><Icon name="spark" size={17} /></span><span>{active.id ? <><b>{active.status.toUpperCase()}:</b> {active.title} in <code>{active.service}</code></> : <><b>Prediction ready:</b> start the rising-latency simulation to see an early warning from recent telemetry.</>}</span><button onClick={() => active.id ? selectIncident(active) : navigate("simulations")}>{active.id ? "Inspect incident" : "Run prediction demo"} <Icon name="arrow" size={15} /></button></div>}
         {active.approval?.status === "pending" && <section className="approval-card"><div><p className="eyebrow">OPERATOR APPROVAL REQUIRED</p><b>{active.investigation?.plan.action ?? "Scoped remediation"} is ready; awaiting human authorization.</b><small>Target: {active.investigation?.plan.target ?? active.service} · {active.investigation?.plan.rationale ?? "Sentinel safety policy passed."}</small></div><div className="approval-actions"><button className="plain-button reject-button" disabled={actioning} onClick={() => void decideApproval("reject")}>Reject</button><button className="launch-button" disabled={actioning} onClick={() => void decideApproval("approve")}>{actioning ? "Updating..." : "Approve safe action"}</button></div></section>}
 
         {view === "command" ? <>
@@ -1221,7 +1229,7 @@ export function SentinelConsole() {
           </section>
         </> : <section className="workspace-view">
           {view === "incidents" && <>
-            <div className="view-intro"><p>Active incidents, correlated alerts, Gemini diagnosis, approval workflow, and before/after recovery verification.</p><button className="plain-button" onClick={() => void load()}>Refresh</button></div>
+            <div className="view-intro"><p>Review telemetry alerts and optional diagnosis and recovery activity.</p><button className="plain-button" onClick={() => void load()}>Refresh</button></div>
             <div className="view-grid incidents-view">
               <section className="panel list-panel">
                 <div className="panel-title"><h3>Incident History</h3><span className="count-pill">{snapshot.incidents.length}</span></div>
@@ -1597,7 +1605,7 @@ export function SentinelConsole() {
                   <div className="eval-case-table">
                     {snapshot.services.map((s) => (
                       <div className="eval-case-row" key={s.name}>
-                        <div><b>{s.name} ({s.health})</b><small>p95: {s.latency}ms · Err: {s.errorRate}% · CPU: {s.cpuPercent ?? 0}% · Mem: {s.memoryPercent ?? 0}% · DB Err: {s.dbErrorRate ?? 0}%</small>{(s.anomalies ?? []).map((a) => <small key={a.detail} className="red-text">[{a.detectionType}] {a.detail}</small>)}</div>
+                        <div><b>{s.name} ({s.health})</b><small>p95: {s.latency}ms · Err: {s.errorRate}% · CPU: {s.cpuPercent ?? 0}% · Mem: {s.memoryPercent ?? 0}% · DB Err: {s.dbErrorRate ?? 0}%</small>{(s.anomalies ?? []).map((a) => <small key={a.detail} className="red-text">[{anomalyLabel(a.detectionType)}] {a.detail}</small>)}</div>
                         <span className="mcp-badge">{s.rps ?? 0} rps</span>
                         <span className={`run-state ${s.health === "healthy" ? "complete" : "blocked"}`}>{s.health}</span>
                       </div>
@@ -1695,7 +1703,7 @@ export function SentinelConsole() {
           {view === "runbooks" && <>
             <div className="view-intro"><p>Scoped operational procedures and reproducible hackathon demonstration flows.</p></div>
             <div className="runbook-grid">
-              <section className="panel runbook-card"><Icon name="bolt" /><h3>12-Step E2E Demo</h3><p>Run <code>node scripts/demo-e2e.mjs</code> to exercise healthy baseline, fault injection, auto-detection, Gemini diagnosis, healing, and verification.</p><button className="launch-button" onClick={() => navigate("simulations")}>Open Simulator</button></section>
+              <section className="panel runbook-card"><Icon name="bolt" /><h3>Prediction walkthrough</h3><p>Run the rising-latency simulation and watch the dashboard estimate an upcoming limit breach from recent samples.</p><button className="launch-button" onClick={() => navigate("simulations")}>Open Simulator</button></section>
               <section className="panel runbook-card"><Icon name="pulse" /><h3>Telemetry & SigNoz</h3><p>Inspect OpenTelemetry traces, statistical MAD Z-scores, predictive trend alerts, and service dependency blast radius.</p><button className="plain-button" onClick={() => navigate("observability")}>Open Observability</button></section>
               <section className="panel runbook-card"><Icon name="shield" /><h3>Safety & RBAC Policy</h3><p>Only scale, restart, and rollback in authorized namespaces are permitted. Test viewer RBAC rejection in Config & Security.</p><button className="plain-button" onClick={() => navigate("settings")}>Open Security</button></section>
             </div>

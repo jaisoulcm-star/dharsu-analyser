@@ -56,8 +56,18 @@ const numberFromEnv = (name: string, fallback: number) => {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 
+const boundedNumberFromEnv = (name: string, fallback: number, maximum: number) =>
+  Math.min(numberFromEnv(name, fallback), maximum);
+
 const telemetryWindowMs = numberFromEnv("TELEMETRY_WINDOW_MS", 15_000);
 const telemetryHistoryWindowMs = numberFromEnv("TELEMETRY_HISTORY_WINDOW_MS", 30 * 60_000);
+const telemetryWindowMaxSamples = boundedNumberFromEnv("TELEMETRY_WINDOW_MAX_SAMPLES", 1_500, 5_000);
+const telemetryHistoryMaxSamples = boundedNumberFromEnv("TELEMETRY_HISTORY_MAX_SAMPLES", 1_200, 3_000);
+const maxTrackedServices = boundedNumberFromEnv("TELEMETRY_MAX_SERVICES", 32, 100);
+const maxRetainedIncidents = 200;
+const maxRetainedReports = 200;
+const maxKnowledgeEntries = 100;
+const maxProbeTargets = 100;
 const telemetryBucketMs = numberFromEnv("TELEMETRY_BUCKET_MS", 10_000);
 const heartbeatStaleMs = numberFromEnv("SENTINEL_HEARTBEAT_STALE_MS", 25_000);
 const apdexTargetMs = numberFromEnv("SENTINEL_APDEX_TARGET_MS", 500);
@@ -89,6 +99,21 @@ const defaultThresholds = (): DetectionThresholds => ({
   memoryPercent: numberFromEnv("SENTINEL_MEMORY_SLO", 85),
   dbErrorRatePercent: numberFromEnv("SENTINEL_DB_ERROR_SLO", 2)
 });
+
+function trimOldestEntries<K, V>(map: Map<K, V>, maximum: number): void {
+  while (map.size > maximum) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
+
+export class TelemetryCapacityError extends Error {
+  constructor() {
+    super("Sentinel has reached its configured service limit; remove an old service or increase TELEMETRY_MAX_SERVICES.");
+    this.name = "TelemetryCapacityError";
+  }
+}
 
 function median(values: number[]): number {
   if (!values.length) return 0;
@@ -165,12 +190,17 @@ export class IncidentStore {
   }
 
   hydrate(input: { incidents: Incident[]; reports: PostIncidentReport[]; settings: SentinelSettings; telemetry: Array<{ service: string; namespace?: string; at: number; latencyMs: number; success: boolean; status: number }> }): void {
-    for (const incident of input.incidents) this.incidents.set(incident.id, incident);
-    for (const report of input.reports) this.reportHistory.set(report.incidentId, report);
+    for (const incident of [...input.incidents].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-maxRetainedIncidents)) {
+      this.incidents.set(incident.id, incident);
+    }
+    for (const report of [...input.reports].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-maxRetainedReports)) {
+      this.reportHistory.set(report.incidentId, report);
+    }
     this.settings = input.settings;
 
     const restored = new Map<string, TelemetrySample[]>();
-    for (const sample of input.telemetry) {
+    for (const sample of [...input.telemetry].sort((a, b) => a.at - b.at)) {
+      if (!restored.has(sample.service) && restored.size >= maxTrackedServices) continue;
       const telemetry: TelemetrySample = {
         ...sample,
         namespace: sample.namespace ?? "demo",
@@ -207,6 +237,7 @@ export class IncidentStore {
     svcLogs.unshift(`${record.timestamp} [${entry.level.toUpperCase()}] ${safeMessage}`);
     if (svcLogs.length > 30) svcLogs.length = 30;
     this.serviceLogs.set(entry.service, svcLogs);
+    trimOldestEntries(this.serviceLogs, maxTrackedServices);
   }
 
   listLogs(limit = 80): SystemLogEntry[] {
@@ -223,6 +254,7 @@ export class IncidentStore {
   }
 
   markHeartbeatStale(service: string, namespace: string): void {
+    if (!this.canTrackService(service)) throw new TelemetryCapacityError();
     const staleAt = Date.now() - heartbeatStaleMs - 2_000;
     this.lastSeen.set(service, staleAt);
     this.serviceNamespaces.set(service, namespace);
@@ -269,6 +301,7 @@ export class IncidentStore {
         : { mode: "autonomous", status: "not_required" }
     };
     this.incidents.set(incident.id, incident);
+    trimOldestEntries(this.incidents, maxRetainedIncidents);
     this.callbacks.onIncident?.(incident);
     return incident;
   }
@@ -338,6 +371,7 @@ export class IncidentStore {
         lastResolvedAt: incident.updatedAt,
         preventionAdvice: investigation.diagnosis?.preventionRecommendation ?? "Verify policy bounds and SLO monitors."
       });
+      trimOldestEntries(this.knowledgeBase, maxKnowledgeEntries);
     } else {
       const nextCount = existing.resolutionCount + 1;
       const nextSuccess = existing.successCount + (recovered ? 1 : 0);
@@ -371,6 +405,7 @@ export class IncidentStore {
     logLine?: string;
     source?: string;
   }): ServiceHealth {
+    if (!this.canTrackService(input.service)) throw new TelemetryCapacityError();
     const samples = this.telemetry.get(input.service) ?? [];
     const receivedAt = Date.now();
     const sample: TelemetrySample = {
@@ -603,6 +638,7 @@ export class IncidentStore {
     }
 
     this.alertCooldowns.set(health.name, Date.now());
+    trimOldestEntries(this.alertCooldowns, maxRetainedIncidents);
     return true;
   }
 
@@ -647,6 +683,7 @@ export class IncidentStore {
       return { create: false };
     }
     this.alertCooldowns.set(cooldownKey, Date.now());
+    trimOldestEntries(this.alertCooldowns, maxRetainedIncidents);
     return { create: true };
   }
 
@@ -679,6 +716,7 @@ export class IncidentStore {
     const lastAlert = this.alertCooldowns.get(target) ?? 0;
     if (Date.now() - lastAlert < autoAlertCooldownMs) return false;
     this.alertCooldowns.set(target, Date.now());
+    trimOldestEntries(this.alertCooldowns, maxRetainedIncidents);
     return true;
   }
 
@@ -768,6 +806,7 @@ export class IncidentStore {
       ? { ...existing, url: input.url, namespace: input.namespace, enabled: true }
       : { id: `PRB-${randomUUID().slice(0, 8).toUpperCase()}`, name: input.name, url: input.url, namespace: input.namespace, enabled: true };
     this.probeTargets.set(target.id, target);
+    trimOldestEntries(this.probeTargets, maxProbeTargets);
     return target;
   }
 
@@ -797,7 +836,12 @@ export class IncidentStore {
 
   saveReport(report: PostIncidentReport): void {
     this.reportHistory.set(report.incidentId, report);
+    trimOldestEntries(this.reportHistory, maxRetainedReports);
     this.callbacks.onReport?.(report);
+  }
+
+  canTrackService(service: string): boolean {
+    return this.telemetry.has(service) || this.lastSeen.has(service) || this.telemetry.size < maxTrackedServices;
   }
 
   dashboard(): DashboardSnapshot {
@@ -882,12 +926,14 @@ export class IncidentStore {
 
   private trim(samples: TelemetrySample[]): TelemetrySample[] {
     const cutoff = Date.now() - telemetryWindowMs;
-    return samples.filter((sample) => sample.at >= cutoff);
+    const recent = samples.filter((sample) => sample.at >= cutoff);
+    return recent.length > telemetryWindowMaxSamples ? recent.slice(-telemetryWindowMaxSamples) : recent;
   }
 
   private trimHistory(samples: TelemetrySample[]): TelemetrySample[] {
     const cutoff = Date.now() - telemetryHistoryWindowMs;
-    return samples.filter((sample) => sample.at >= cutoff);
+    const recent = samples.filter((sample) => sample.at >= cutoff);
+    return recent.length > telemetryHistoryMaxSamples ? recent.slice(-telemetryHistoryMaxSamples) : recent;
   }
 
   private telemetryDashboard(): TelemetryDashboard {

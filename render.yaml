@@ -18,8 +18,8 @@ services:
       - key: SENTINEL_ANALYZER_API_KEY
         sync: false
       - key: LLM_PROVIDER
-        value: auto
+        value: disabled
       - key: LLM_MODEL
-        value: gemini-2.5-flash
+        value: ""
       - key: GEMINI_API_KEY
         sync: false
