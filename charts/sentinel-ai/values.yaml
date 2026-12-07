@@ -8,6 +8,8 @@ api:
   replicaCount: 1
   logLevel: warn
   k8sPollMs: 6000
+  probeTargets: ""
+  probeTimeoutMs: 10000
   service:
     type: ClusterIP
     port: 4000
@@ -234,3 +236,10 @@ networkPolicy:
 pdb:
   enabled: false
   minAvailable: 1
+
+integrations:
+  render:
+    # Store live Render Deploy Hook URLs in a Kubernetes Secret (`render-deploy-hook-url`), never in source/values.yaml
+    existingSecret: ""
+    existingSecretKey: render-deploy-hook-url
+    deployHookUrl: ""

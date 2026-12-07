@@ -1017,7 +1017,7 @@ button.nav-item {
 
 .toast {
    position: fixed;
-   bottom: 18px;
+   bottom: 72px;
    right: 22px;
    display: flex;
    align-items: center;
@@ -2437,3 +2437,32 @@ button.eval-case-row:hover {
       grid-template-columns: 1fr;
    }
 }
+
+/* Floating Copilot, Outage Alert Toast, Kill Switch & Evidence Ledger */
+.kill-switch-btn { border:1px solid #e2e5ee; background:#fff; color:#4b5563; border-radius:7px; padding:7px 10px; font-size:11px; font-weight:700; display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+.kill-switch-btn.active { border-color:#f87171; background:#fef2f2; color:#b91c1c; }
+.outage-alert-card { position:fixed; bottom:18px; left:266px; width:min(410px, calc(100vw - 290px)); z-index:65; background:#fff; border:1px solid #fca5a5; border-left:4px solid #dc2626; border-radius:10px; box-shadow:0 14px 36px #11182722; padding:13px 15px; display:grid; gap:7px; }
+.outage-alert-card.predictive { border-color:#fcd34d; border-left-color:#d97706; background:#fffdf7; }
+.outage-alert-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+.outage-alert-head strong { display:block; font-size:12px; color:#182033; margin-top:3px; }
+.outage-alert-card p { margin:0; font-size:11px; color:#525c70; line-height:1.45; }
+.outage-alert-actions { display:flex; gap:12px; align-items:center; }
+.copilot-dock { position:fixed; bottom:18px; right:22px; z-index:75; }
+.copilot-fab { height:42px; padding:0 14px; border-radius:999px; border:1px solid #5946c7; background:#111827; color:#fff; display:inline-flex; align-items:center; gap:8px; font-size:12px; font-weight:700; box-shadow:0 10px 28px #11182735; }
+.copilot-dot { width:8px; height:8px; border-radius:50%; background:#22c55e; box-shadow:0 0 0 3px #22c55e33; }
+.copilot-tag { background:#2a2550; color:#c8bfff; padding:2px 6px; border-radius:999px; font-size:9px; font-weight:800; }
+.copilot-window { width:min(380px, calc(100vw - 24px)); height:min(490px, 74vh); background:#fff; border:1px solid #d9dcea; border-radius:12px; box-shadow:0 20px 50px #11182728; display:flex; flex-direction:column; overflow:hidden; }
+.copilot-head { padding:12px 14px; background:#111827; color:#fff; display:flex; justify-content:space-between; align-items:center; }
+.copilot-head strong { display:block; font-size:12px; }
+.copilot-head small { color:#9ca3b5; font-size:10px; }
+.copilot-chips { padding:8px 10px; border-bottom:1px solid #edf0f4; display:flex; gap:6px; overflow-x:auto; background:#fafbfe; }
+.copilot-chips button { border:1px solid #e1e3ee; background:#fff; color:#4b5563; border-radius:999px; padding:4px 9px; font-size:10px; font-weight:600; white-space:nowrap; }
+.copilot-messages { flex:1; overflow-y:auto; padding:12px; display:grid; gap:10px; align-content:start; background:#f8f9fc; }
+.copilot-msg { display:flex; flex-direction:column; align-items:flex-start; }
+.copilot-msg.user { align-items:flex-end; }
+.copilot-bubble { max-width:88%; padding:8px 11px; border-radius:9px; font-size:11px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; background:#fff; border:1px solid #e5e8f0; color:#182033; }
+.copilot-msg.user .copilot-bubble { background:#6752d6; color:#fff; border-color:#6752d6; }
+.copilot-input { padding:10px; border-top:1px solid #edf0f4; display:flex; gap:8px; background:#fff; }
+.copilot-input input { flex:1; min-width:0; padding:7px 10px; border:1px solid #dfe3ec; border-radius:6px; font-size:11px; color:#182033; }
+@media (max-width:1160px) { .outage-alert-card { left:230px; width:min(380px, calc(100vw - 250px)); } }
+@media (max-width:760px) { .kill-switch-btn { display:none; } .outage-alert-card { left:12px; right:12px; bottom:70px; width:auto; } .copilot-dock { bottom:12px; right:12px; } }

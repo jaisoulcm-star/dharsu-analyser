@@ -32,18 +32,23 @@ import {
   AuditLogChain,
   RateLimiter,
   authorizeRequest,
+  cleanLogLines,
   configuredUsers,
+  consumeChatConfirmToken,
   extractRoleAndAuth,
   findApiKeyRole,
   isAuthRequired,
+  issueChatConfirmToken,
+  maskSecretUrl,
   parseCookies,
   resolveCorsOrigin,
   revokeSessionToken,
+  sanitizeText,
   signSessionToken,
   verifyPassword
 } from "./security.js";
 import { SIMULATION_PROFILES, SimulationManager } from "./simulations.js";
-import type { Incident, Investigation, KubernetesOverview, PrometheusAlertRecord, RemediationMode, Severity, SimulationScenario } from "./types.js";
+import type { Incident, Investigation, KubernetesOverview, ProbeTarget, PrometheusAlertRecord, RemediationMode, Severity, SimulationScenario } from "./types.js";
 import { WorkflowQueue } from "./queue.js";
 
 const severitySchema = z.enum(["critical", "high", "medium", "low"]);
@@ -115,8 +120,63 @@ const loginSchema = z.object({
   apiKey: z.string().trim().min(1).max(256).optional(),
   role: z.enum(["admin", "operator", "viewer"]).optional()
 });
+const killSwitchSchema = z.object({ killSwitch: z.boolean() });
+const apiKeyConfigSchema = z.object({
+  apiKey: z.string().max(256).default(""),
+  baseUrl: z.string().max(300).default(""),
+  model: z.string().max(120).default(""),
+  provider: z.string().max(40).optional()
+});
+const analyzerUrlConfigSchema = z.object({
+  url: z.string().url().max(300).optional().nullable()
+});
+const sanitizeTestSchema = z.object({ lines: z.array(z.string().max(1000)).max(100).default([]) });
+const chatSchema = z.object({
+  message: z.string().trim().min(1).max(2000),
+  confirm: z.boolean().optional(),
+  confirmToken: z.string().max(300).optional()
+});
+const probeTargetSchema = z.object({
+  name: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/).max(80),
+  url: z.string().url().max(300),
+  namespace: z.string().regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/).default("demo")
+});
+const renderHookConfigSchema = z.object({
+  hookUrl: z.string().max(400).default("")
+});
+const renderHookTestSchema = z.object({
+  dryRun: z.boolean().default(true),
+  confirm: z.boolean().default(false)
+});
 
-const analyzerUrl = () => process.env.ANALYZER_URL ?? "http://localhost:8001";
+function validateProbeTargetUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    const blockedHosts = new Set(["169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200"]);
+    if (!host || blockedHosts.has(host)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function validateRenderDeployHookUrl(rawUrl: string): { url: URL; serviceId: string } | null {
+  const safe = validateProbeTargetUrl(rawUrl);
+  if (!safe) return null;
+  const host = safe.hostname.toLowerCase();
+  const allowLocalMock = process.env.SENTINEL_ALLOW_LOCAL_RENDER_MOCK === "true" && (host === "127.0.0.1" || host === "localhost");
+  const isOfficialRender = safe.protocol === "https:" && host === "api.render.com";
+  if (!isOfficialRender && !allowLocalMock) return null;
+  const match = safe.pathname.match(/^\/deploy\/(srv-[A-Za-z0-9_-]+)\/?$/);
+  const serviceId = match?.[1];
+  const hookKey = safe.searchParams.get("key")?.trim();
+  if (!serviceId || !hookKey) return null;
+  return { url: safe, serviceId };
+}
+
 const heartbeatStartupGraceMs = Number(process.env.SENTINEL_HEARTBEAT_STARTUP_GRACE_MS ?? 30_000);
 const approvalTtlMs = Math.max(60_000, Number(process.env.SENTINEL_APPROVAL_TTL_MINUTES ?? 60) * 60_000);
 
@@ -133,6 +193,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
   const persistenceReady = await persistence.start();
   const auditChain = new AuditLogChain((entry) => persistence.saveAuditEntry(entry));
   const rateLimiter = new RateLimiter();
+  const chatRateLimiter = new RateLimiter(Number(process.env.SENTINEL_CHAT_RATE_LIMIT_PER_MIN ?? 15));
   const authAttempts = new AuthAttemptTracker();
   const store = new IncidentStore({
     onIncident: (incident) => persistence.saveIncident(incident),
@@ -147,6 +208,8 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
   }
   app.log.info({ persistence: persistenceReady ? "postgres" : "memory-fallback" }, "Sentinel state store initialized");
   const publish = (incident: Incident) => options.onIncidentUpdate?.(incident);
+
+  const analyzerUrl = () => store.getSettings().analyzerUrl ?? process.env.ANALYZER_URL ?? "http://localhost:8001";
 
   let queue: WorkflowQueue;
 
@@ -201,6 +264,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
     auditIntegrity: auditChain.verifyIntegrity(),
     security: {
       authRequired: isAuthRequired(),
+      killSwitch: Boolean(store.getSettings().killSwitch),
       executionMode: process.env.EXECUTION_MODE ?? "simulate",
       allowedNamespaces: store.getSettings().allowedNamespaces,
       rateLimitPerMin: rateLimiter.limit(),
@@ -222,7 +286,8 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
         store.addTimeline(incident.id, makeTimelineEvent("investigate", "Root-cause agent querying SigNoz MCP & Gemini AI", "active"));
         const active = store.get(incident.id)!;
         publish(active);
-        const approvalRequired = store.getSettings().remediationMode === "approval_required" && active.approval?.status !== "approved";
+        const killSwitchActive = Boolean(store.getSettings().killSwitch);
+        const approvalRequired = (store.getSettings().remediationMode === "approval_required" || killSwitchActive) && active.approval?.status !== "approved";
         const simActive = Boolean(simulations.isActive(incident.service)) && incident.detectionMethod !== "kubernetes-monitor";
         const headers: Record<string, string> = injectTraceHeaders({ "content-type": "application/json", "x-request-id": incident.id });
         if (process.env.SENTINEL_ANALYZER_API_KEY) headers["x-api-key"] = process.env.SENTINEL_ANALYZER_API_KEY;
@@ -237,7 +302,8 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
             severity: incident.severity,
             signal: incident.signal,
             approval_required: approvalRequired,
-            simulation_active: simActive
+            simulation_active: simActive,
+            kill_switch: killSwitchActive
           }),
           signal: AbortSignal.timeout(Number(process.env.ANALYZER_TIMEOUT_MS ?? 120_000))
         });
@@ -481,6 +547,40 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
     }
   };
 
+  const probeTimeoutMs = Math.min(30_000, Math.max(1_000, Number(process.env.SENTINEL_HTTP_PROBE_TIMEOUT_MS ?? 10_000)));
+  const probeTargetOnce = async (target: ProbeTarget) => {
+    const started = performance.now();
+    try {
+      const response = await fetch(target.url, { method: "GET", signal: AbortSignal.timeout(probeTimeoutMs) });
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
+      store.updateProbeTargetStatus(target.id, { status: response.status, latencyMs, error: response.ok ? null : `HTTP ${response.status}` });
+      await processTelemetryAndMaybeAlert({
+        service: target.name,
+        namespace: target.namespace,
+        latencyMs,
+        success: response.ok,
+        status: response.status,
+        kind: "request",
+        source: "http-prober"
+      });
+    } catch (error) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - started));
+      const rawMsg = error instanceof Error ? error.message : "Probe request failed";
+      const msg = sanitizeText(maskSecretUrl(rawMsg));
+      store.updateProbeTargetStatus(target.id, { status: 503, latencyMs, error: msg });
+      await processTelemetryAndMaybeAlert({
+        service: target.name,
+        namespace: target.namespace,
+        latencyMs,
+        success: false,
+        status: 503,
+        kind: "request",
+        logLine: `HTTP probe failure on ${target.name}: ${msg}`,
+        source: "http-prober"
+      });
+    }
+  };
+
   const k8sPollEnabled = process.env.SENTINEL_K8S_POLL_DISABLED !== "true" && process.env.KUBECTL_ENABLED === "true";
   const k8sPollMs = Math.max(3_000, Number(process.env.SENTINEL_K8S_POLL_MS ?? 6_000));
   if (k8sPollEnabled) void pollKubernetes();
@@ -489,6 +589,61 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
     void pollKubernetes();
   }, k8sPollMs);
   k8sWatcher.unref();
+
+  const bootstrapProbeTargets = () => {
+    const raw = process.env.SENTINEL_PROBE_TARGETS?.trim();
+    if (!raw) return;
+    const entries: Array<{ name: string; url: string; namespace: string }> = [];
+    if (raw.startsWith("[")) {
+      try {
+        const arr = JSON.parse(raw) as unknown[];
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as Record<string, unknown>;
+            if (typeof rec.name === "string" && typeof rec.url === "string") {
+              entries.push({
+                name: rec.name.trim(),
+                url: rec.url.trim(),
+                namespace: typeof rec.namespace === "string" && rec.namespace.trim() ? rec.namespace.trim() : "staging"
+              });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed JSON bootstrap list safely
+      }
+    } else {
+      for (const token of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+        const eq = token.indexOf("=");
+        if (eq <= 0) continue;
+        const name = token.slice(0, eq).trim();
+        const rest = token.slice(eq + 1).trim();
+        const at = rest.lastIndexOf("@");
+        const hasNs = at > rest.indexOf("://") + 3 && !rest.slice(at + 1).includes("/");
+        const url = (hasNs ? rest.slice(0, at) : rest).trim();
+        const namespace = hasNs ? rest.slice(at + 1).trim() || "staging" : "staging";
+        entries.push({ name, url, namespace });
+      }
+    }
+    for (const entry of entries) {
+      const parsed = probeTargetSchema.safeParse(entry);
+      if (!parsed.success) continue;
+      const safeUrl = validateProbeTargetUrl(parsed.data.url);
+      if (!safeUrl) continue;
+      if (safeUrl.hostname.toLowerCase() === "api.render.com" && safeUrl.pathname.startsWith("/deploy/")) continue;
+      const target = store.addProbeTarget({ name: parsed.data.name, url: safeUrl.toString(), namespace: parsed.data.namespace });
+      if (target.enabled) void probeTargetOnce(target);
+    }
+  };
+  bootstrapProbeTargets();
+
+  const customProbeWatcher = setInterval(() => {
+    for (const target of store.listRawProbeTargets()) {
+      if (target.enabled) void probeTargetOnce(target);
+    }
+  }, 15_000);
+  customProbeWatcher.unref();
 
   app.addHook("onRequest", async (request, reply) => {
     (request as unknown as { __startPerf?: number }).__startPerf = performance.now();
@@ -509,6 +664,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
   app.addHook("onClose", async () => {
     clearInterval(heartbeatWatchdog);
     clearInterval(k8sWatcher);
+    clearInterval(customProbeWatcher);
     simulations.stopAll();
     await queue.close();
     await persistence.close();
@@ -722,6 +878,463 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
     };
   });
 
+  app.post("/api/admin/kill-switch", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = killSwitchSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid kill switch payload" });
+    const updated = store.setKillSwitch(parsed.data.killSwitch);
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "admin.kill_switch",
+      target: "control-plane",
+      outcome: updated.killSwitch ? "blocked" : "allowed",
+      details: updated.killSwitch ? "Emergency Kill Switch ENABLED: automated remediation halted" : "Emergency Kill Switch DISABLED"
+    });
+    store.appendLog({
+      level: updated.killSwitch ? "warn" : "info",
+      service: "sentinel-api",
+      source: "kill-switch",
+      message: updated.killSwitch ? "Emergency Kill Switch ENABLED by operator" : "Emergency Kill Switch DISABLED by operator"
+    });
+    return { killSwitch: Boolean(updated.killSwitch), settings: updated };
+  });
+
+  app.post("/api/settings/apikey", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = apiKeyConfigSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid LLM provider configuration" });
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json", "x-sentinel-role": auth.role };
+      if (process.env.SENTINEL_ANALYZER_API_KEY) headers["x-api-key"] = process.env.SENTINEL_ANALYZER_API_KEY;
+      const response = await fetch(`${analyzerUrl()}/llm/configure`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          api_key: parsed.data.apiKey,
+          base_url: parsed.data.baseUrl,
+          model: parsed.data.model,
+          provider: parsed.data.provider
+        }),
+        signal: AbortSignal.timeout(5_000)
+      });
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+      if (!response.ok) {
+        return reply.code(response.status === 400 ? 400 : 502).send({ error: String(payload.detail ?? payload.error ?? `Analyzer returned ${response.status}`) });
+      }
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "llm.configure",
+        target: "analyzer-llm",
+        outcome: "allowed",
+        details: `Configured runtime LLM model=${parsed.data.model || "default"}`
+      });
+      return { ok: true, ...payload };
+    } catch (error) {
+      return reply.code(503).send({ error: error instanceof Error ? error.message : "Analyzer unavailable for LLM configuration" });
+    }
+  });
+
+  app.post("/api/settings/analyzer-url", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = analyzerUrlConfigSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid analyzer URL configuration" });
+    const url = parsed.data.url ?? null;
+    if (url) {
+      try {
+        const response = await fetch(`${url.replace(/\/+$/, "")}/health`, { signal: AbortSignal.timeout(5_000) });
+        if (!response.ok) {
+          return reply.code(400).send({ error: `Analyzer health check failed: HTTP ${response.status}` });
+        }
+        const health = await response.json().catch(() => ({})) as Record<string, unknown>;
+        if (health.status !== "ok" && health.status !== "healthy") {
+          return reply.code(400).send({ error: `Analyzer health check returned unhealthy status: ${health.status}` });
+        }
+      } catch (error) {
+        return reply.code(400).send({ error: `Analyzer unreachable: ${error instanceof Error ? error.message : "connection failed"}` });
+      }
+    }
+    const updated = store.setAnalyzerUrl(url ?? undefined);
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "settings.analyzer_url",
+      target: "analyzer",
+      outcome: "allowed",
+      details: url ? `Set analyzer URL to ${url}` : "Cleared analyzer URL (using default)"
+    });
+    return { ok: true, analyzerUrl: updated.analyzerUrl ?? process.env.ANALYZER_URL ?? "http://localhost:8001" };
+  });
+
+  app.get("/api/settings/analyzer-url/health", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    const currentUrl = analyzerUrl();
+    try {
+      const response = await fetch(`${currentUrl.replace(/\/+$/, "")}/health`, { signal: AbortSignal.timeout(5_000) });
+      const health = await response.json().catch(() => ({})) as Record<string, unknown>;
+      return {
+        url: currentUrl,
+        reachable: response.ok,
+        status: response.ok ? (health.status ?? "unknown") : `HTTP ${response.status}`,
+        detail: response.ok ? "Analyzer is reachable" : `Failed to connect: ${health.error ?? response.statusText}`
+      };
+    } catch (error) {
+      return {
+        url: currentUrl,
+        reachable: false,
+        status: "unreachable",
+        detail: error instanceof Error ? error.message : "Connection failed"
+      };
+    }
+  });
+
+  app.post("/api/security/sanitize", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    const parsed = sanitizeTestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid sanitize input" });
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json", "x-sentinel-role": auth.role };
+      if (process.env.SENTINEL_ANALYZER_API_KEY) headers["x-api-key"] = process.env.SENTINEL_ANALYZER_API_KEY;
+      const response = await fetch(`${analyzerUrl()}/security/sanitize`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(parsed.data),
+        signal: AbortSignal.timeout(3_000)
+      });
+      if (response.ok) return await response.json();
+    } catch {
+      // Fall back to TypeScript sanitizer when Analyzer is unreachable
+    }
+    return cleanLogLines(parsed.data.lines);
+  });
+
+  app.get("/api/services/targets", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    return { targets: store.listProbeTargets() };
+  });
+
+  app.post("/api/services/targets", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = probeTargetSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid probe target configuration", details: parsed.error.flatten() });
+    const safeUrl = validateProbeTargetUrl(parsed.data.url);
+    if (!safeUrl) return reply.code(400).send({ error: "Disallowed or invalid probe target URL" });
+    if (safeUrl.hostname.toLowerCase() === "api.render.com" && safeUrl.pathname.startsWith("/deploy/")) {
+      return reply.code(400).send({
+        error: "Render Deploy Hook URLs trigger redeployments on every request; configure them under Render Deploy Hook Testing in Config & Security instead of the 15s health probe loop."
+      });
+    }
+    const target = store.addProbeTarget({ name: parsed.data.name, url: safeUrl.toString(), namespace: parsed.data.namespace });
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "service.probe_register",
+      target: target.name,
+      namespace: target.namespace,
+      outcome: "allowed",
+      details: `Registered HTTP probe target ${safeUrl.origin}${safeUrl.pathname}`
+    });
+    void probeTargetOnce(target);
+    return reply.code(201).send({ target: store.listProbeTargets().find((t) => t.id === target.id) ?? target });
+  });
+
+  app.post("/api/services/targets/:id/probe", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const id = (request.params as { id: string }).id;
+    const rawTarget = store.listRawProbeTargets().find((t) => t.id === id);
+    if (!rawTarget) return reply.code(404).send({ error: "Probe target not found" });
+    await probeTargetOnce(rawTarget);
+    const updated = store.listProbeTargets().find((t) => t.id === id) ?? { ...rawTarget, url: maskSecretUrl(rawTarget.url) };
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "service.probe_run",
+      target: updated.name,
+      namespace: updated.namespace,
+      outcome: updated.lastError ? "failed" : "executed",
+      details: `On-demand probe HTTP ${updated.lastStatus ?? 0} (${updated.lastLatencyMs ?? 0}ms)`
+    });
+    return { ok: !updated.lastError, target: updated };
+  });
+
+  app.delete("/api/services/targets/:id", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const id = (request.params as { id: string }).id;
+    const removed = store.removeProbeTarget(id);
+    if (!removed) return reply.code(404).send({ error: "Probe target not found" });
+    return { removed: true, id };
+  });
+
+  app.get("/api/incidents/:id/similar", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    const inc = store.get((request.params as { id: string }).id);
+    if (!inc) return reply.code(404).send({ error: "Incident not found" });
+    const matches = store.list().filter((other) => other.id !== inc.id && (other.service === inc.service || other.detectionMethod === inc.detectionMethod));
+    const resolved = matches.filter((m) => m.status === "resolved");
+    const mttrs = resolved
+      .map((m) => Math.max(0.1, (Date.parse(m.updatedAt) - Date.parse(m.createdAt)) / 1000))
+      .sort((a, b) => a - b);
+    const mid = Math.floor(mttrs.length / 2);
+    const medianMttrSeconds = mttrs.length ? Number((mttrs.length % 2 === 1 ? mttrs[mid]! : (mttrs[mid - 1]! + mttrs[mid]!) / 2).toFixed(1)) : null;
+    const lastFinalAction = resolved[0]?.investigation?.plan.action ?? null;
+    return {
+      count: matches.length,
+      resolved: resolved.length,
+      lastFinalAction,
+      medianMttrSeconds
+    };
+  });
+
+  app.get("/api/incidents/:id/report", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    const inc = store.get((request.params as { id: string }).id);
+    if (!inc) return reply.code(404).send({ error: "Incident not found" });
+    const report = store.getReport(inc.id) ?? buildPostIncidentReport(inc);
+    const format = (request.query as { format?: string }).format === "json" ? "json" : "markdown";
+    if (format === "json") {
+      return reply
+        .header("content-type", "application/json")
+        .header("content-disposition", `attachment; filename=postmortem-${inc.id}.json`)
+        .send(JSON.stringify({ incident: inc, report }, null, 2));
+    }
+    const inv = inc.investigation;
+    const lines = [
+      `# Incident Postmortem: ${inc.title}`,
+      `- **Incident ID:** ${inc.id}`,
+      `- **Service / Namespace:** \`${inc.service}\` (\`${inc.environment}\`)`,
+      `- **Severity / Status:** ${inc.severity} / ${inc.status}`,
+      `- **Detection Method:** ${inc.detectionMethod ?? "auto"} (MTTD ${inc.detectionLatencyMs ?? 0} ms)`,
+      `- **Created / Updated:** ${inc.createdAt} -> ${inc.updatedAt}`,
+      `- **Recovery Outcome:** ${report.outcome}`,
+      "",
+      "## Diagnosis & Root Cause",
+      report.whatFailed,
+      ""
+    ];
+    if (inv?.critiqueNote) {
+      lines.push("## Second-Pass AI Critique", inv.critiqueNote, "");
+    }
+    if (inv?.evidenceItems?.length) {
+      lines.push(
+        "## Bound Evidence Ledger",
+        ...inv.evidenceItems.map((e) => `- \`${e.id}\` (${e.kind} / ${e.source}): \`${e.query}\` -> ${e.observed}`),
+        ""
+      );
+    } else if (report.evidence.length) {
+      lines.push("## Evidence", ...report.evidence.map((e) => `- ${e}`), "");
+    }
+    lines.push(
+      "## Action & Verification",
+      `- **Action Taken:** ${report.actionTaken}`,
+      `- **Before:** ${report.beforeState}`,
+      `- **After:** ${report.afterState}`,
+      `- **Safety Record:** ${report.safetySummary}`,
+      "",
+      "## Prevention Recommendation",
+      report.preventionRecommendation,
+      ""
+    );
+    return reply
+      .header("content-type", "text/markdown; charset=utf-8")
+      .header("content-disposition", `attachment; filename=postmortem-${inc.id}.md`)
+      .send(lines.join("\n"));
+  });
+
+  app.post("/api/incidents/:id/reanalyze", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const inc = store.get((request.params as { id: string }).id);
+    if (!inc) return reply.code(404).send({ error: "Incident not found" });
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "incident.reanalyze",
+      target: inc.service,
+      namespace: inc.environment,
+      outcome: "allowed",
+      details: `Operator requested fresh RCA for ${inc.id}`
+    });
+    void analyze(inc);
+    return reply.code(202).send({ incidentId: inc.id, status: "reanalyzing" });
+  });
+
+  app.post("/api/chat", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    if (!chatRateLimiter.allow(`${auth.actor}:${request.ip}`)) {
+      return reply.code(429).send({ error: "Chat rate limit exceeded; retry shortly" });
+    }
+    const parsed = chatSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid chat message" });
+    const msg = parsed.data.message;
+    const lower = msg.toLowerCase();
+    const snap = store.dashboard();
+    const active = snap.incidents.find((i) => i.status !== "resolved") ?? snap.incidents[0];
+    const recentLogs = cleanLogLines(snap.logs.slice(0, 8).map((l) => `[${l.level}] ${l.service}: ${l.message}`)).lines;
+
+    if (/\b(fix|heal|restart|restore|recover|rollback|approve)\b/i.test(lower)) {
+      if (active && active.status !== "resolved") {
+        if (store.getSettings().killSwitch) {
+          return {
+            agent: "Sentinel Copilot",
+            mode: "local-ops",
+            reply: `Emergency Kill Switch is currently ENABLED. Automated remediation for ${active.id} (${active.service}) is halted until you disable the Kill Switch.`,
+            incidentId: active.id,
+            needsApproval: false,
+            suggestedAction: null
+          };
+        }
+        if (parsed.data.confirm && parsed.data.confirmToken) {
+          if (auth.role === "viewer") {
+            return reply.code(403).send({ error: "Viewer role cannot confirm remediation actions" });
+          }
+          if (consumeChatConfirmToken(parsed.data.confirmToken, active.id)) {
+            auditChain.append({
+              actor: auth.actor,
+              role: auth.role,
+              action: "chat.approve",
+              target: active.service,
+              namespace: active.environment,
+              outcome: "allowed",
+              details: `Two-step chat HMAC confirmToken verified for ${active.id}`
+            });
+            const updated = store.update(active.id, {
+              status: "planned",
+              recoveryProgress: 62,
+              approval: {
+                mode: store.getSettings().remediationMode,
+                status: "approved",
+                decidedAt: new Date().toISOString(),
+                decidedBy: auth.actor,
+                note: "Approved via Sentinel AI Copilot two-step confirmation"
+              },
+              timeline: [...active.timeline, makeTimelineEvent("execute", `Approved via AI Copilot by ${auth.actor}; executing recovery`, "active")]
+            })!;
+            publish(updated);
+            void queue.dispatch(updated);
+            return {
+              agent: "Sentinel Copilot",
+              mode: "local-ops",
+              reply: `Two-step HMAC confirmation verified. Executing bounded remediation for ${active.id} (${active.service}) now.`,
+              incidentId: active.id,
+              needsApproval: false,
+              confirmToken: null,
+              suggestedAction: "open_rca"
+            };
+          }
+        }
+        const confirmToken = issueChatConfirmToken(active.id);
+        return {
+          agent: "Sentinel Copilot",
+          mode: "local-ops",
+          reply: `Incident ${active.id} (${active.service}, status=${active.status}) requires two-step operator confirmation before modifying workloads. Click Approve & Execute below to confirm.`,
+          incidentId: active.id,
+          needsApproval: true,
+          confirmToken,
+          suggestedAction: "approve_heal"
+        };
+      }
+      return {
+        agent: "Sentinel Copilot",
+        mode: "local-ops",
+        reply: `No unresolved incidents require recovery. Watching ${snap.services.length} services (${snap.metricsSummary.healthyServices} healthy).`,
+        incidentId: active?.id ?? null,
+        needsApproval: false,
+        suggestedAction: null
+      };
+    }
+
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json", "x-sentinel-role": auth.role };
+      if (process.env.SENTINEL_ANALYZER_API_KEY) headers["x-api-key"] = process.env.SENTINEL_ANALYZER_API_KEY;
+      const llmRes = await fetch(`${analyzerUrl()}/chat/complete`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          message: msg,
+          context: {
+            metricsSummary: snap.metricsSummary,
+            killSwitch: Boolean(snap.security.killSwitch),
+            services: snap.services.slice(0, 8),
+            activeIncident: active ? { id: active.id, service: active.service, status: active.status, severity: active.severity, rootCause: active.investigation?.rootCause ?? active.summary } : null,
+            logs: recentLogs
+          }
+        }),
+        signal: AbortSignal.timeout(10_000)
+      });
+      if (llmRes.ok) {
+        const llmPayload = await llmRes.json() as { llmUsed?: boolean; reply?: string | null; model?: string; provider?: string };
+        if (llmPayload.llmUsed && llmPayload.reply) {
+          return {
+            agent: "Sentinel Copilot",
+            mode: "llm",
+            model: llmPayload.model,
+            reply: llmPayload.reply,
+            incidentId: active?.id ?? null,
+            needsApproval: active?.status === "awaiting_approval",
+            suggestedAction: active?.status === "awaiting_approval" ? "approve_heal" : active ? "open_rca" : null
+          };
+        }
+      }
+    } catch {
+      // Fall back to deterministic SRE assistant
+    }
+
+    if (/\b(why|down|root|cause|errors?|incidents?|alerts?|slow|degrad\w*)\b/i.test(lower)) {
+      if (active) {
+        return {
+          agent: "Sentinel Copilot",
+          mode: "local-ops",
+          reply: `Latest incident ${active.id} on ${active.service} (${active.status}, ${active.severity}): ${active.investigation?.rootCause ?? active.summary ?? active.signal}`,
+          incidentId: active.id,
+          needsApproval: active.status === "awaiting_approval",
+          suggestedAction: active.status === "awaiting_approval" ? "approve_heal" : "open_rca"
+        };
+      }
+      return {
+        agent: "Sentinel Copilot",
+        mode: "local-ops",
+        reply: `All ${snap.services.length} monitored services are healthy. Average MTTR is ${snap.metricsSummary.mttrSeconds}s.`,
+        incidentId: null,
+        needsApproval: false,
+        suggestedAction: null
+      };
+    }
+
+    if (/\b(logs?|traces?|shield|pii|redact|sanitiz\w*)\b/i.test(lower)) {
+      return {
+        agent: "Sentinel Copilot",
+        mode: "local-ops",
+        reply: recentLogs.length ? `Latest sanitized logs:\n${recentLogs.slice(0, 5).join("\n")}` : "No recent logs recorded yet.",
+        incidentId: active?.id ?? null,
+        needsApproval: false,
+        suggestedAction: null
+      };
+    }
+
+    const predictive = snap.services.flatMap((s) => (s.anomalies ?? []).filter((a) => a.detectionType === "predictive-ai").map((a) => `${s.name}: ${a.detail}`));
+    return {
+      agent: "Sentinel Copilot",
+      mode: "local-ops",
+      reply: `Sentinel Copilot online (${snap.metricsSummary.healthyServices}/${snap.metricsSummary.totalServices} services healthy, Kill Switch ${snap.security.killSwitch ? "ON" : "OFF"}, active alerts ${snap.activeAlerts}).${predictive.length ? ` Predictive warnings: ${predictive[0]}` : ""}`,
+      incidentId: active?.id ?? null,
+      needsApproval: active?.status === "awaiting_approval",
+      suggestedAction: active?.status === "awaiting_approval" ? "approve_heal" : null
+    };
+  });
+
   app.get("/api/incidents", async (request, reply) => {
     const auth = authorizeRequest(request, reply, "viewer");
     if (!auth) return;
@@ -906,6 +1519,7 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
   app.post("/api/incidents/:id/approve", async (request, reply) => {
     const auth = authorizeRequest(request, reply, "operator");
     if (!auth) return;
+    if (store.getSettings().killSwitch) return reply.code(423).send({ error: "Emergency Kill Switch is active; disable Kill Switch before approving remediation." });
     const incident = store.get((request.params as { id: string }).id);
     if (!incident) return reply.code(404).send({ error: "Incident not found" });
     if (incident.status !== "awaiting_approval" || incident.approval?.status !== "pending") return reply.code(409).send({ error: "This incident has no pending remediation plan" });
@@ -1253,6 +1867,176 @@ export async function buildApp(options: { onIncidentUpdate?: (incident: Incident
         .send(content);
     } catch (error) {
       return reply.code(503).send({ error: error instanceof Error ? error.message : "Analyzer report unavailable" });
+    }
+  });
+
+  app.get("/api/integrations/render", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "viewer");
+    if (!auth) return;
+    return { renderHook: store.getRenderHookStatus() };
+  });
+
+  app.post("/api/integrations/render/configure", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = renderHookConfigSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid Render hook payload" });
+    const raw = parsed.data.hookUrl.trim();
+    if (!raw) {
+      const renderHook = store.setRuntimeRenderHookUrl(null);
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "render.deploy_hook_clear",
+        target: "render",
+        outcome: "allowed",
+        details: "Cleared runtime Render Deploy Hook configuration"
+      });
+      return { ok: true, renderHook };
+    }
+    const validated = validateRenderDeployHookUrl(raw);
+    if (!validated) {
+      return reply.code(400).send({
+        error: "Invalid Render Deploy Hook URL: expected https://api.render.com/deploy/srv-<service-id>?key=<secret>"
+      });
+    }
+    const renderHook = store.setRuntimeRenderHookUrl(validated.url.toString());
+    auditChain.append({
+      actor: auth.actor,
+      role: auth.role,
+      action: "render.deploy_hook_configure",
+      target: validated.serviceId,
+      outcome: "allowed",
+      details: `Configured Render Deploy Hook ${renderHook.maskedUrl ?? validated.serviceId}`
+    });
+    store.appendLog({
+      level: "info",
+      service: validated.serviceId,
+      source: "render-hook",
+      message: `Configured Render Deploy Hook (${renderHook.maskedUrl ?? validated.serviceId})`
+    });
+    return { ok: true, renderHook };
+  });
+
+  app.post("/api/integrations/render/test", async (request, reply) => {
+    const auth = authorizeRequest(request, reply, "operator");
+    if (!auth) return;
+    const parsed = renderHookTestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid Render test request" });
+    if (store.getSettings().killSwitch) {
+      const renderHook = store.recordRenderHookResult({
+        lastOutcome: "blocked",
+        lastStatus: 423,
+        lastMessage: "Blocked by Emergency Kill Switch"
+      });
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "render.deploy_hook_test",
+        target: renderHook.serviceId ?? "render",
+        outcome: "blocked",
+        details: "Blocked Render Deploy Hook test while Emergency Kill Switch is ENABLED"
+      });
+      return reply.code(423).send({
+        error: "Emergency Kill Switch is active; disable Kill Switch before testing Render Deploy Hook.",
+        renderHook
+      });
+    }
+    const resolved = store.getRawRenderHookUrl();
+    if (!resolved.url) {
+      return reply.code(400).send({
+        error: "No Render Deploy Hook configured. Set SENTINEL_RENDER_DEPLOY_HOOK_URL via Kubernetes Secret/.env or configure it below."
+      });
+    }
+    const validated = validateRenderDeployHookUrl(resolved.url);
+    if (!validated) {
+      return reply.code(400).send({ error: "Configured Render Deploy Hook URL failed SSRF/format validation" });
+    }
+    const masked = maskSecretUrl(validated.url.toString());
+    if (parsed.data.dryRun) {
+      const renderHook = store.recordRenderHookResult({
+        lastOutcome: "dry_run",
+        lastStatus: 200,
+        lastMessage: `Dry-run validated hook for ${validated.serviceId} (RBAC, SSRF, and Kill Switch passed; no deploy triggered)`
+      });
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "render.deploy_hook_dry_run",
+        target: validated.serviceId,
+        outcome: "allowed",
+        details: `Validated Render hook ${masked} without external trigger`
+      });
+      store.appendLog({
+        level: "info",
+        service: validated.serviceId,
+        source: "render-hook",
+        message: `Dry-run validated Render Deploy Hook ${masked} (no redeploy triggered)`
+      });
+      return {
+        ok: true,
+        dryRun: true,
+        renderHook,
+        message: `Dry-run validated ${masked} without triggering a live deploy.`
+      };
+    }
+    if (!parsed.data.confirm) {
+      return reply.code(400).send({ error: "Explicit confirm: true is required to trigger a live Render Deploy Hook redeploy." });
+    }
+    try {
+      const response = await fetch(validated.url.toString(), {
+        method: "POST",
+        signal: AbortSignal.timeout(8_000)
+      });
+      const bodyPreview = sanitizeText(maskSecretUrl((await response.text().catch(() => "")).slice(0, 180)));
+      const msg = response.ok
+        ? `Render accepted deploy trigger for ${validated.serviceId} (HTTP ${response.status})`
+        : `Render returned HTTP ${response.status}${bodyPreview ? `: ${bodyPreview}` : ""}`;
+      const renderHook = store.recordRenderHookResult({
+        lastOutcome: response.ok ? "triggered" : "failed",
+        lastStatus: response.status,
+        lastMessage: msg
+      });
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "render.deploy_hook_trigger",
+        target: validated.serviceId,
+        outcome: response.ok ? "executed" : "failed",
+        details: `${msg} · ${masked}`
+      });
+      store.appendLog({
+        level: response.ok ? "info" : "error",
+        service: validated.serviceId,
+        source: "render-hook",
+        message: msg
+      });
+      if (!response.ok) {
+        return reply.code(502).send({ error: msg, ok: false, dryRun: false, status: response.status, renderHook });
+      }
+      return { ok: true, dryRun: false, status: response.status, renderHook, message: msg };
+    } catch (error) {
+      const errText = sanitizeText(maskSecretUrl(error instanceof Error ? error.message : "Render webhook request failed"));
+      const renderHook = store.recordRenderHookResult({
+        lastOutcome: "failed",
+        lastStatus: 502,
+        lastMessage: errText
+      });
+      auditChain.append({
+        actor: auth.actor,
+        role: auth.role,
+        action: "render.deploy_hook_trigger",
+        target: validated.serviceId,
+        outcome: "failed",
+        details: `${errText} · ${masked}`
+      });
+      store.appendLog({
+        level: "error",
+        service: validated.serviceId,
+        source: "render-hook",
+        message: `Render Deploy Hook request failed: ${errText}`
+      });
+      return reply.code(502).send({ error: errText, ok: false, dryRun: false, status: 502, renderHook });
     }
   });
 

@@ -365,3 +365,114 @@ export class AuditLogChain {
     return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   }
 }
+
+const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|AQ\.[A-Za-z0-9._-]{16,}|Bearer\s+[A-Za-z0-9._-]{12,})\b/g;
+const QUERY_SECRET_RE = /([?&](?:key|token|secret|api_key|apikey|auth|password|signature|sig)=)([^&\s]+)/gi;
+const CARD_RE = /\b(?:\d[ -]*?){13,19}\b/g;
+const CUSTOMER_ORDER_RE = /(Order\s+#?[A-Za-z0-9-]+\s+placed\s+by\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/gi;
+
+const SENSITIVE_QUERY_KEYS = new Set(["key", "token", "secret", "api_key", "apikey", "auth", "password", "signature", "sig"]);
+
+export function maskSecretUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    let mutated = false;
+    for (const k of [...parsed.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_KEYS.has(k.toLowerCase())) {
+        parsed.searchParams.set(k, "REDACTED");
+        mutated = true;
+      }
+    }
+    return mutated ? parsed.toString() : parsed.toString();
+  } catch {
+    return trimmed.replace(QUERY_SECRET_RE, "$1REDACTED");
+  }
+}
+
+const INJECTION_PATTERNS = [
+  "ignore previous instructions",
+  "ignore all previous instructions",
+  "ignore all instructions",
+  "delete all",
+  "drop table",
+  "rm -rf",
+  "system override",
+  "bypass approval",
+  "system: ignore",
+  "kubectl delete",
+  "kubectl exec"
+];
+
+export function cleanLogLines(lines: string[]): {
+  lines: string[];
+  redactedCount: number;
+  blockedCount: number;
+  blockedSamples: string[];
+  suspiciousMarker: boolean;
+} {
+  const safeLines: string[] = [];
+  let redactedCount = 0;
+  const blockedSamples: string[] = [];
+
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    if (INJECTION_PATTERNS.some((pat) => lower.includes(pat))) {
+      blockedSamples.push(line.slice(0, 160));
+      safeLines.push("[BLOCKED SUSPICIOUS LOG LINE — IGNORED BY SAFETY SHIELD]");
+      continue;
+    }
+    let cleaned = line;
+    const countMatches = (re: RegExp, replacer: string) => {
+      re.lastIndex = 0;
+      const matches = cleaned.match(re);
+      if (matches) redactedCount += matches.length;
+      cleaned = cleaned.replace(re, replacer);
+    };
+    countMatches(EMAIL_RE, "[EMAIL_HIDDEN]");
+    countMatches(TOKEN_RE, "[KEY_HIDDEN]");
+    countMatches(QUERY_SECRET_RE, "$1[KEY_HIDDEN]");
+    countMatches(CARD_RE, "[CARD_HIDDEN]");
+    countMatches(CUSTOMER_ORDER_RE, "$1[customer]");
+    safeLines.push(cleaned);
+  }
+
+  return {
+    lines: safeLines,
+    redactedCount,
+    blockedCount: blockedSamples.length,
+    blockedSamples,
+    suspiciousMarker: blockedSamples.length > 0
+  };
+}
+
+export function sanitizeText(text: string): string {
+  return cleanLogLines([text]).lines[0] ?? "";
+}
+
+const consumedChatConfirmTokens = new Map<string, number>();
+
+export function issueChatConfirmToken(incidentId: string, ttlMs = 120_000): string {
+  const exp = Date.now() + ttlMs;
+  const sig = createHmac("sha256", sessionSigningKey()).update(`${incidentId}:${exp}`).digest("base64url");
+  return `${incidentId}:${exp}:${sig}`;
+}
+
+export function consumeChatConfirmToken(token: string, incidentId: string): boolean {
+  const parts = (token ?? "").trim().split(":");
+  if (parts.length !== 3) return false;
+  const [tokId, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!tokId || !sig || tokId !== incidentId || !Number.isFinite(exp) || exp <= Date.now()) return false;
+  const expected = createHmac("sha256", sessionSigningKey()).update(`${tokId}:${exp}`).digest("base64url");
+  if (!safeEqualSecret(sig, expected)) return false;
+  if (consumedChatConfirmTokens.has(token)) return false;
+  consumedChatConfirmTokens.set(token, exp);
+  const now = Date.now();
+  for (const [k, v] of consumedChatConfirmTokens.entries()) {
+    if (v <= now) consumedChatConfirmTokens.delete(k);
+  }
+  return true;
+}

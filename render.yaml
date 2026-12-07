@@ -1,0 +1,25 @@
+services:
+  # Smallest free-tier cloud proof: the Analyzer API is publicly reachable for
+  # health checks; operator endpoints require a secret configured in Render.
+  - type: web
+    name: sentinel-analyzer
+    runtime: docker
+    plan: free
+    rootDir: apps/analyzer
+    dockerfilePath: Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: EXECUTION_MODE
+        value: simulate
+      - key: KUBECTL_ENABLED
+        value: "false"
+      - key: SENTINEL_RATE_LIMIT_PER_MIN
+        value: "60"
+      - key: SENTINEL_ANALYZER_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: auto
+      - key: LLM_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false

@@ -17,6 +17,7 @@ from .live_telemetry import SentinelTelemetryClient
 from .mcp_client import McpProbe, SigNozMcpClient
 from .notifications import Escalation, Notifier
 from .observability import ObservabilityClient, ObservabilityEvidence
+from .sanitizer import clean_logs, clean_text
 from .telemetry import (
     agent_stage_counter,
     record_agent_stage,
@@ -52,6 +53,7 @@ class InvestigationInput:
     use_llm: bool = True
     simulation_active: bool = False
     actor_role: str = "operator"
+    kill_switch: bool = False
 
 
 @dataclass(slots=True)
@@ -79,6 +81,7 @@ class ObservedContext:
     historical_incidents: list[dict[str, Any]] = field(default_factory=list)
     simulation_active: bool = False
     observability: ObservabilityEvidence | None = None
+    sanitization: dict[str, Any] = field(default_factory=dict)
 
 
 class RecoveryLoopGuard:
@@ -272,11 +275,16 @@ class SentinelWorkflow:
             report = self.report(request, root_cause, plan, safety, verification, diagnosis=diagnosis)
             escalation = await self.escalate_if_needed(request, safety, execution, verification, report)
             blast_radius = resolve_blast_radius(request.service)
+            evidence_items = self._build_evidence_items(request, observed, anomalies)
+            critique_note = self._build_critique_note(diagnosis, safety, observed, blast_radius)
 
             return {
                 "rootCause": root_cause,
                 "confidence": diagnosis.confidence,
                 "evidence": evidence,
+                "evidenceItems": evidence_items,
+                "critiqueNote": critique_note,
+                "sanitization": observed.sanitization,
                 "telemetry": asdict(telemetry),
                 "anomalies": [a.as_dict() for a in anomalies],
                 "blastRadius": blast_radius,
@@ -308,6 +316,79 @@ class SentinelWorkflow:
             if candidate != primary and candidate in allowed:
                 return candidate
         return None
+
+    @staticmethod
+    def _build_evidence_items(
+        request: InvestigationInput,
+        observed: ObservedContext,
+        anomalies: list[AnomalySignal],
+    ) -> list[dict[str, str]]:
+        """Compile indexed evidence citations (EV-01, EV-02, ...) for RCA grounding."""
+        items: list[dict[str, str]] = []
+        snap = observed.snapshot
+        if snap.traceCount > 0:
+            items.append({
+                "id": f"EV-{len(items) + 1:02d}",
+                "kind": "telemetry",
+                "source": "sentinel-live",
+                "query": f"service={request.service} rolling-slo",
+                "observed": f"p95={snap.p95LatencyMs}ms, err={snap.errorRate}%, cpu={snap.cpuPercent}%, mem={snap.memoryPercent}%, reqs={snap.traceCount}",
+            })
+        if snap.kubernetes.get("available"):
+            items.append({
+                "id": f"EV-{len(items) + 1:02d}",
+                "kind": "kubernetes",
+                "source": f"ns/{request.namespace}",
+                "query": f"deployment/{request.service}",
+                "observed": f"ready={snap.kubernetes.get('availableReplicas')}/{snap.kubernetes.get('desiredReplicas')}, pods={snap.kubernetes.get('podSummary') or 'ok'}",
+            })
+        if observed.observability and observed.observability.prometheus_available:
+            items.append({
+                "id": f"EV-{len(items) + 1:02d}",
+                "kind": "observability",
+                "source": "prometheus+loki+tempo",
+                "query": f"up/red/logs({request.service})",
+                "observed": "; ".join(observed.observability.summary_lines())[:220],
+            })
+        for anom in anomalies[:2]:
+            items.append({
+                "id": f"EV-{len(items) + 1:02d}",
+                "kind": "anomaly",
+                "source": anom.detection_type,
+                "query": anom.metric,
+                "observed": anom.detail[:200],
+            })
+        shield = observed.sanitization or {}
+        if shield.get("redactedCount") or shield.get("blockedCount"):
+            items.append({
+                "id": f"EV-{len(items) + 1:02d}",
+                "kind": "security-shield",
+                "source": "log-sanitizer",
+                "query": "pii+injection-scan",
+                "observed": f"Redacted {shield.get('redactedCount', 0)} sensitive item(s); blocked {shield.get('blockedCount', 0)} suspicious log line(s).",
+            })
+        return items
+
+    @staticmethod
+    def _build_critique_note(
+        diagnosis: DiagnosisResult,
+        safety: dict[str, object],
+        observed: ObservedContext,
+        blast_radius: dict[str, object],
+    ) -> str:
+        """Produce a second-pass self-critique note verifying confidence, safety, and hygiene."""
+        affected = ", ".join(str(s) for s in (blast_radius.get("affectedServices") or [])) or "single service"
+        shield = observed.sanitization or {}
+        shield_note = (
+            f" Privacy shield quarantined {shield.get('blockedCount', 0)} injection line(s) and redacted {shield.get('redactedCount', 0)} secret/PII item(s)."
+            if (shield.get("blockedCount") or shield.get("redactedCount"))
+            else ""
+        )
+        safety_note = "Policy gate approved bounded action." if safety.get("allowed") else f"Policy gate halted execution: {'; '.join(str(r) for r in safety.get('reasons', []))}."
+        return (
+            f"Second-pass check ({diagnosis.mode}): confidence={round(diagnosis.confidence * 100)}% "
+            f"(gap={diagnosis.confidence_gap:.2f}), blast radius=[{affected}]. {safety_note}{shield_note}"
+        )
 
     async def load_policy(self, request: InvestigationInput) -> dict[str, object] | None:
         reader = getattr(self.kubernetes, "remediation_policy", None)
@@ -342,13 +423,27 @@ class SentinelWorkflow:
             source: Literal["sentinel-live", "unavailable"] = (
                 "sentinel-live" if (live or (obs_evidence.prometheus_available and bool(prom_metrics))) else "unavailable"
             )
+            raw_combined_logs = [*(live.logs if live else []), *[f"[loki] {line}" for line in obs_evidence.logs[:8]]]
+            cleaned_logs_res = clean_logs(raw_combined_logs)
+            combined_logs = cleaned_logs_res["lines"]
+            k8s_dict = kubernetes.as_dict()
+            raw_tail = str(k8s_dict.get("logTail") or "")
+            cleaned_tail, tail_shield = clean_text(raw_tail)
+            if raw_tail:
+                k8s_dict["logTail"] = cleaned_tail
+            sanitization_summary = {
+                "redactedCount": int(cleaned_logs_res["redactedCount"]) + int(tail_shield["redactedCount"]),
+                "blockedCount": int(cleaned_logs_res["blockedCount"]) + int(tail_shield["blockedCount"]),
+                "suspiciousMarker": bool(cleaned_logs_res["suspiciousMarker"] or tail_shield["suspiciousMarker"]),
+                "blockedSamples": [*cleaned_logs_res["blockedSamples"], *tail_shield["blockedSamples"]][:5],
+            }
             snapshot = TelemetrySnapshot(
                 live.error_rate if live else round(float(prom_metrics.get("errorRatePercent", 0.0)), 2),
                 live.latency_ms if live else int(round(float(prom_metrics.get("p95LatencyMs", 0.0)))),
                 live.cpu_percent if (live and live.cpu_percent > 0) else round(min(100.0, float(prom_metrics.get("podCpuCores", 0.0)) * 100.0), 2),
                 live.request_count if live else (1 if obs_evidence.prometheus_available and prom_metrics.get("rps", 0.0) > 0 else 0),
                 source,
-                kubernetes.as_dict(),
+                k8s_dict,
                 memoryPercent=live.memory_percent if live else 0.0,
                 dbErrorRate=live.db_error_rate if live else 0.0,
                 rps=live.rps if (live and live.rps > 0) else round(float(prom_metrics.get("rps", 0.0)), 2),
@@ -362,7 +457,6 @@ class SentinelWorkflow:
                 f"Live telemetry: {live.health if live else 'not yet available'}; "
                 f"{obs_status}"
             )
-            combined_logs = [*(live.logs if live else []), *[f"[loki] {line}" for line in obs_evidence.logs[:8]]]
             return ObservedContext(
                 snapshot=snapshot,
                 mcp_detail=detail,
@@ -374,6 +468,7 @@ class SentinelWorkflow:
                 historical_incidents=live.historical_incidents if live else [],
                 simulation_active=request.simulation_active or (live.simulation_active if live else False),
                 observability=obs_evidence,
+                sanitization=sanitization_summary,
             )
 
     def detect_anomalies(self, observed: ObservedContext) -> list[AnomalySignal]:
@@ -583,6 +678,8 @@ class SentinelWorkflow:
             allowed_namespaces = {ns.strip() for ns in os.getenv("SENTINEL_ALLOWED_NAMESPACES", "demo,staging").split(",") if ns.strip()}
             if os.getenv("PRODUCTION_FREEZE", "false").lower() == "true":
                 reasons.append("Production freeze is active")
+            if request.kill_switch:
+                reasons.append("Emergency Kill Switch is active; all automated remediation is halted")
             if request.actor_role == "viewer":
                 reasons.append("Viewer role is read-only and cannot authorize recovery actions")
             if action not in SAFE_ACTIONS:

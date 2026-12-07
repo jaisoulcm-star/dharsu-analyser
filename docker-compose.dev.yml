@@ -36,6 +36,7 @@ services:
     environment:
       SIGNOZ_MCP_URL: http://host.docker.internal:8000/mcp
       EXECUTION_MODE: simulate
+      SENTINEL_API_URL: http://api:4000
     ports:
       - "8001:8001"
 

@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { OutageAlertToast, SentinelChat } from "./sentinel-copilot";
+import { CustomProbeRegistrar, PrivacyShieldTester, RenderDeployHookPanel, RuntimeLlmConfigurator, type RenderHookView } from "./ai-engine-shield";
 
 type Health = "healthy" | "degraded" | "critical";
 type View =
@@ -207,6 +209,9 @@ type Incident = {
     rootCause: string;
     confidence: number;
     evidence: string[];
+    evidenceItems?: Array<{ id: string; kind: string; source: string; query: string; observed: string }>;
+    critiqueNote?: string;
+    sanitization?: { redactedCount: number; blockedCount: number; suspiciousMarker?: boolean; blockedSamples?: string[] };
     telemetry: { errorRate: number; p95LatencyMs: number; cpuPercent: number; memoryPercent?: number; dbErrorRate?: number; traceCount: number; source: "sentinel-live" | "unavailable"; kubernetes: Record<string, unknown> };
     anomalies?: AnomalyAlert[];
     blastRadius?: { service: string[]; upstreamCallers: string[]; downstreamDependencies: string[]; affectedServices: string[] };
@@ -353,7 +358,7 @@ type Snapshot = {
     operations: Array<{ name: string; p50LatencyMs: number; p95LatencyMs: number; p99LatencyMs: number; calls: number; errorRate: number }>;
   };
   reports: Array<{ id: string; incidentId: string; createdAt: string; outcome: "recovered" | "blocked" | "awaiting_review"; title: string; service: string; severity: "critical" | "high" | "medium" | "low"; whatFailed: string; evidence: string[]; actionTaken: string; beforeState: string; afterState: string; detectedAt: string; recoveredAt?: string; recoveryDurationSeconds?: number; preventionRecommendation: string; safetySummary: string }>;
-  settings: { remediationMode: "autonomous" | "approval_required"; allowedActions: string[]; allowedNamespaces: string[]; verificationRequired: boolean; escalationOnFailure: boolean; updatedAt: string };
+  settings: { remediationMode: "autonomous" | "approval_required"; killSwitch?: boolean; allowedActions: string[]; allowedNamespaces: string[]; verificationRequired: boolean; escalationOnFailure: boolean; updatedAt: string };
   simulations?: SimulationState[];
   auditLog?: Array<{ id: string; timestamp: string; actor: string; role: string; action: string; target: string; namespace: string; outcome: string; details: string; hash: string }>;
   auditIntegrity?: { valid: boolean; checkedCount: number };
@@ -361,8 +366,10 @@ type Snapshot = {
   knowledgeBase?: Array<{ id: string; service: string; cause: string; action: string; resolutionCount: number; successCount: number; successRate: number; avgRecoverySeconds: number; lastResolvedAt: string; preventionAdvice: string }>;
   dependencyMap?: { nodes: string[]; edges: Array<{ from: string; to: string; protocol: string }> };
   thresholds?: { p95LatencyMs: number; errorRatePercent: number; cpuPercent: number; memoryPercent: number; dbErrorRatePercent: number };
+  probeTargets?: Array<{ id: string; name: string; url: string; namespace: string; enabled: boolean; lastStatus?: number; lastLatencyMs?: number; lastError?: string | null }>;
+  renderHook?: RenderHookView;
   kubernetes?: KubernetesOverview;
-  security?: { authRequired: boolean; executionMode: string; allowedNamespaces: string[]; rateLimitPerMin: number; corsOrigins: string };
+  security?: { authRequired: boolean; killSwitch?: boolean; executionMode: string; allowedNamespaces: string[]; rateLimitPerMin: number; corsOrigins: string };
   metricsSummary?: { totalServices: number; healthyServices: number; unhealthyServices: number; activeIncidents: number; criticalIncidents: number; mttdSeconds: number; mttrSeconds: number; recoverySuccessRate: number; activeSimulations: number };
   incidents: Incident[];
   activeAlerts: number;
@@ -571,6 +578,8 @@ export function SentinelConsole() {
   const [evalState, setEvalState] = useState<EvalState | null>(null);
   const [evalRunning, setEvalRunning] = useState(false);
   const [benchRunning, setBenchRunning] = useState(false);
+  const [reanalyzing, setReanalyzing] = useState(false);
+  const [similarStats, setSimilarStats] = useState<{ count: number; resolved: number; lastFinalAction: string | null; medianMttrSeconds: number | null } | null>(null);
   const [k8sStatus, setK8sStatus] = useState<KubernetesOverview | null>(null);
   const [obsStatus, setObsStatus] = useState<ObservabilityStatusPayload | null>(null);
   const [obsMetrics, setObsMetrics] = useState<ObservabilityMetricsPayload | null>(null);
@@ -803,6 +812,32 @@ export function SentinelConsole() {
 
   const active = useMemo(() => snapshot.incidents.find((incident) => incident.id === selected) ?? snapshot.incidents[0] ?? emptyIncident, [snapshot, selected]);
   const activeReport = useMemo(() => snapshot.reports.find((report) => report.incidentId === selected) ?? snapshot.reports[0], [snapshot.reports, selected]);
+  const predictiveWarning = useMemo(() => {
+    for (const s of snapshot.services) {
+      const pred = (s.anomalies ?? []).find((a) => a.detectionType === "predictive-ai");
+      if (pred) return { service: s.name, detail: pred.detail, severity: pred.severity };
+    }
+    return null;
+  }, [snapshot.services]);
+
+  useEffect(() => {
+    if (!active.id || !session.authenticated) {
+      setSimilarStats(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`${API_URL}/api/incidents/${encodeURIComponent(active.id)}/similar`, { headers: authHeaders(), cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setSimilarStats(data as { count: number; resolved: number; lastFinalAction: string | null; medianMttrSeconds: number | null });
+      })
+      .catch(() => {
+        if (!cancelled) setSimilarStats(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active.id, session.authenticated, authHeaders]);
   const workflow = stages.map((stage) => active.timeline.find((item) => item.stage === stage) ?? { at: "", stage, message: "Waiting for live event", state: "queued" as const });
   const executionMode = active.investigation?.execution.mode ?? (snapshot.security?.executionMode ?? "simulate");
   const escalation = active.investigation?.escalation;
@@ -917,6 +952,51 @@ export function SentinelConsole() {
     }
   };
 
+  const reanalyzeIncident = async (id: string) => {
+    if (!id) return;
+    setReanalyzing(true);
+    try {
+      const res = await fetch(`${API_URL}/api/incidents/${encodeURIComponent(id)}/reanalyze`, { method: "POST", headers: authHeaders(), body: JSON.stringify({}) });
+      const data = await res.json() as { error?: string };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setToast(`Re-analyzing ${id} with active RCA engine`);
+      window.setTimeout(() => { void load(); }, 1500);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Could not re-analyze incident");
+    } finally {
+      setReanalyzing(false);
+    }
+  };
+
+  const toggleKillSwitch = async (next: boolean) => {
+    setActioning(true);
+    try {
+      const res = await fetch(`${API_URL}/api/admin/kill-switch`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ killSwitch: next })
+      });
+      const data = await res.json() as { error?: string; killSwitch?: boolean };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setToast(data.killSwitch ? "Emergency Kill Switch ENABLED — all remediation halted" : "Emergency Kill Switch DISABLED");
+      await load();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Kill switch update failed");
+    } finally {
+      setActioning(false);
+    }
+  };
+
+  const exportJsonSnapshot = () => {
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sentinel-snapshot-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const runDiagnosisEval = async (mode: "deterministic" | "genai" | "compare", useJudge = false) => {
     setEvalRunning(true);
     setToast(`Running ${mode} evaluation suite...`);
@@ -997,6 +1077,15 @@ export function SentinelConsole() {
           </div>
         </div>
         <div className="top-actions">
+          <button
+            type="button"
+            className={`kill-switch-btn ${snapshot.settings.killSwitch ? "active" : ""}`}
+            disabled={actioning || !session.authenticated}
+            onClick={() => void toggleKillSwitch(!snapshot.settings.killSwitch)}
+            title="Emergency stop all automated remediation"
+          >
+            {snapshot.settings.killSwitch ? "Kill Switch: ON" : "Kill Switch: OFF"}
+          </button>
           <div className={`live-pill ${live ? "connected" : ""}`}><i />{live ? "Control plane live" : "Offline"}</div>
           <button className="icon-button" onClick={() => navigate("simulations")} aria-label="Open failure simulator"><Icon name="bolt" /></button>
           <button className="profile" onClick={() => navigate("settings")} aria-label="Open security settings">{role.slice(0, 2).toUpperCase()}</button>
@@ -1017,587 +1106,660 @@ export function SentinelConsole() {
         </section>
       ) : <>
 
-      {apiError && <div className="banner" style={{ borderColor: "#f87171", background: "#fff5f5" }}><span className="banner-icon"><Icon name="alert" size={17} /></span><span><b>API Error:</b> {apiError} — showing last received state while retrying.</span><button onClick={() => { void load(); void loadK8s(); }}>Retry now <Icon name="arrow" size={15} /></button></div>}
-      {view === "command" && <div className="banner"><span className="banner-icon"><Icon name="spark" size={17} /></span><span>{active.id ? <><b>{active.status.toUpperCase()}:</b> {active.title} in <code>{active.service}</code></> : <><b>System nominal:</b> trigger any of the 10 failure simulations to watch auto-detection, Gemini diagnosis, healing, and verification.</>}</span><button onClick={() => active.id ? selectIncident(active) : navigate("simulations")}>{active.id ? "Inspect incident" : "Launch simulation"} <Icon name="arrow" size={15} /></button></div>}
-      {active.status === "awaiting_approval" && active.approval?.status === "pending" && <section className="approval-card"><div><p className="eyebrow">OPERATOR APPROVAL REQUIRED</p><b>{active.investigation?.plan.action ?? "Scoped remediation"} is ready; awaiting human authorization.</b><small>Target: {active.investigation?.plan.target ?? active.service} · {active.investigation?.plan.rationale ?? "Sentinel safety policy passed."}</small></div><div className="approval-actions"><button className="plain-button reject-button" disabled={actioning} onClick={() => void decideApproval("reject")}>Reject</button><button className="launch-button" disabled={actioning} onClick={() => void decideApproval("approve")}>{actioning ? "Updating..." : "Approve safe action"}</button></div></section>}
+        {apiError && <div className="banner" style={{ borderColor: "#f87171", background: "#fff5f5" }}><span className="banner-icon"><Icon name="alert" size={17} /></span><span><b>API Error:</b> {apiError} — showing last received state while retrying.</span><button onClick={() => { void load(); void loadK8s(); }}>Retry now <Icon name="arrow" size={15} /></button></div>}
+        {view === "command" && <div className="banner"><span className="banner-icon"><Icon name="spark" size={17} /></span><span>{active.id ? <><b>{active.status.toUpperCase()}:</b> {active.title} in <code>{active.service}</code></> : <><b>System nominal:</b> trigger any of the 10 failure simulations to watch auto-detection, Gemini diagnosis, healing, and verification.</>}</span><button onClick={() => active.id ? selectIncident(active) : navigate("simulations")}>{active.id ? "Inspect incident" : "Launch simulation"} <Icon name="arrow" size={15} /></button></div>}
+        {active.approval?.status === "pending" && <section className="approval-card"><div><p className="eyebrow">OPERATOR APPROVAL REQUIRED</p><b>{active.investigation?.plan.action ?? "Scoped remediation"} is ready; awaiting human authorization.</b><small>Target: {active.investigation?.plan.target ?? active.service} · {active.investigation?.plan.rationale ?? "Sentinel safety policy passed."}</small></div><div className="approval-actions"><button className="plain-button reject-button" disabled={actioning} onClick={() => void decideApproval("reject")}>Reject</button><button className="launch-button" disabled={actioning} onClick={() => void decideApproval("approve")}>{actioning ? "Updating..." : "Approve safe action"}</button></div></section>}
 
-      {view === "command" ? <>
-        <LiveStatCards snapshot={snapshot} evalState={evalState} />
-        <div className="main-grid">
-          <section className="investigation-card panel">
-            <div className="panel-head"><div><p className="eyebrow">ACTIVE INVESTIGATION & RECOVERY</p><h2>{active.title}</h2><div className="meta"><span className={`severity ${active.severity}`}>{active.severity}</span><span>{active.id || "STANDBY"}</span><span>•</span><span>{active.service}</span><span>•</span><span>{active.detectionMethod ?? "monitor"}</span></div></div><span className="mcp-badge">{executionMode.toUpperCase()}</span></div>
-            <div className="incident-progress"><div className="progress-label"><span>Recovery progress</span><b>{active.recoveryProgress}%</b></div><div className="progress"><i style={{ width: `${active.recoveryProgress}%` }} /></div></div>
-            <div className="workflow-label"><span>6-AGENT PIPELINE</span><small>Monitor → Detect → Diagnose → Plan → Safety → Heal → Verify</small></div>
-            <div className="workflow">{workflow.map((item, index) => <div className="workflow-row" key={item.stage}><div className={`stage-dot ${item.state}`}><span>{item.state === "complete" ? "✓" : index + 1}</span></div><div className="stage-copy"><b>{item.stage.replace(/^./, (c) => c.toUpperCase())} stage</b><span>{formatTimestamp(item.at)} - {item.message}</span></div>{item.state === "active" && <span className="running">RUNNING</span>}{item.state === "blocked" && <span className="blocked">BLOCKED</span>}</div>)}</div>
-            <div className="root-cause">
-              <div className="root-icon"><Icon name="spark" size={18} /></div>
-              <div>
-                <p>ROOT CAUSE DIAGNOSIS <span>{active.investigation ? `${Math.round(active.investigation.confidence * 100)}% (${diag?.confidenceLevel ?? "calibrated"})` : "Awaiting evidence"}</span><span className={`diag-badge ${diag?.isGeminiGenerated ? "gemini" : ""}`}>{diagLabel}{diag?.model ? ` · ${diag.model}` : ""}</span></p>
-                <strong>{active.investigation?.rootCause ?? active.summary ?? "No live incident selected."}</strong>
-                <small>{diag?.reasoning ?? "Evidence is correlated across telemetry, logs, Kubernetes events, and service dependencies."}</small>
-                {diag?.businessImpact && <small><b>Impact:</b> {diag.businessImpact} · <b>Risk:</b> {diag.recoveryRisk ?? "low"}</small>}
-              </div>
-            </div>
-          </section>
-
-          <aside className="right-stack">
-            <section className="panel alerts-panel">
-              <div className="panel-title"><h3>Quick Failure Simulator</h3><span className="live-dot">SANDBOX</span></div>
-              <p className="muted">Trigger a real controlled fault in <code>demo</code> to test end-to-end self-healing.</p>
-              <div className="quick-sim-form">
-                <select value={simScenario} onChange={(e) => setSimScenario(e.target.value as SimulationScenario)}>
-                  {SCENARIO_LIST.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                </select>
-                <select value={simService} onChange={(e) => setSimService(e.target.value)}>
-                  <option value="driver-service">driver-service</option>
-                  <option value="pricing-service">pricing-service</option>
-                  <option value="payment-service">payment-service</option>
-                  <option value="ride-gateway">ride-gateway</option>
-                </select>
-              </div>
-              <div className="sim-btn-row">
-                <button className="launch-button" disabled={actioning} onClick={() => void startSimulation()}>Inject Failure</button>
-                <button className="plain-button" disabled={actioning} onClick={() => void resetSimulations()}>Reset All</button>
-              </div>
-            </section>
-            <section className="panel actions-panel">
-              <div className="panel-title"><h3>Safe action gate</h3><Icon name="shield" size={17} /></div>
-              <p>Only allowlisted, namespace-scoped, reversible actions execute.</p>
-              <div className="policy-line"><span>Allowed</span><b>Scale · Restart · Rollback</b></div>
-              <div className="policy-line"><span>Mode</span><b className="safe">{snapshot.settings.remediationMode.toUpperCase()}</b></div>
-              <div className="policy-line"><span>Audit Chain</span><b>{snapshot.auditIntegrity?.valid ? `VERIFIED (${snapshot.auditIntegrity.checkedCount})` : "CHECK"}</b></div>
-              {escalation?.required && <p className="escalation">Escalation: {escalation.details.join(" ")}</p>}
-            </section>
-          </aside>
-        </div>
-
-        <div className="bottom-grid">
-          <section className="panel service-panel">
-            <div className="panel-title"><h3>Infrastructure & Service Health</h3><span className="live-dot">LIVE</span></div>
-            <div className="service-table">
-              {snapshot.services.length === 0 ? <p className="muted">No telemetry ingested yet. Launch a simulation or start load traffic.</p> : snapshot.services.map((service) => (
-                <div className="service-row" key={service.name}>
-                  <span className={`health-dot ${service.health}`} />
-                  <b>{service.name}</b>
-                  <span className="service-health">{healthLabel[service.health]} · {formatTimestamp(service.lastSeen)}</span>
-                  <span>{service.latency} ms · CPU {service.cpuPercent ?? 0}%</span>
-                  <span className={service.errorRate > 2 ? "red-text" : "muted"}>{service.errorRate}% err · Mem {service.memoryPercent ?? 0}%</span>
+        {view === "command" ? <>
+          <LiveStatCards snapshot={snapshot} evalState={evalState} />
+          <div className="main-grid">
+            <section className="investigation-card panel">
+              <div className="panel-head"><div><p className="eyebrow">ACTIVE INVESTIGATION & RECOVERY</p><h2>{active.title}</h2><div className="meta"><span className={`severity ${active.severity}`}>{active.severity}</span><span>{active.id || "STANDBY"}</span><span>•</span><span>{active.service}</span><span>•</span><span>{active.detectionMethod ?? "monitor"}</span></div></div><span className="mcp-badge">{executionMode.toUpperCase()}</span></div>
+              <div className="incident-progress"><div className="progress-label"><span>Recovery progress</span><b>{active.recoveryProgress}%</b></div><div className="progress"><i style={{ width: `${active.recoveryProgress}%` }} /></div></div>
+              <div className="workflow-label"><span>6-AGENT PIPELINE</span><small>Monitor → Detect → Diagnose → Plan → Safety → Heal → Verify</small></div>
+              <div className="workflow">{workflow.map((item, index) => <div className="workflow-row" key={item.stage}><div className={`stage-dot ${item.state}`}><span>{item.state === "complete" ? "✓" : index + 1}</span></div><div className="stage-copy"><b>{item.stage.replace(/^./, (c) => c.toUpperCase())} stage</b><span>{formatTimestamp(item.at)} - {item.message}</span></div>{item.state === "active" && <span className="running">RUNNING</span>}{item.state === "blocked" && <span className="blocked">BLOCKED</span>}</div>)}</div>
+              <div className="root-cause">
+                <div className="root-icon"><Icon name="spark" size={18} /></div>
+                <div>
+                  <p>ROOT CAUSE DIAGNOSIS <span>{active.investigation ? `${Math.round(active.investigation.confidence * 100)}% (${diag?.confidenceLevel ?? "calibrated"})` : "Awaiting evidence"}</span><span className={`diag-badge ${diag?.isGeminiGenerated ? "gemini" : ""}`}>{diagLabel}{diag?.model ? ` · ${diag.model}` : ""}</span></p>
+                  <strong>{active.investigation?.rootCause ?? active.summary ?? "No live incident selected."}</strong>
+                  <small>{diag?.reasoning ?? "Evidence is correlated across telemetry, logs, Kubernetes events, and service dependencies."}</small>
+                  {diag?.businessImpact && <small><b>Impact:</b> {diag.businessImpact} · <b>Risk:</b> {diag.recoveryRisk ?? "low"}</small>}
                 </div>
-              ))}
-            </div>
-          </section>
-          <DependencyTopologySvg snapshot={snapshot} />
-        </div>
+              </div>
+            </section>
 
-        <section className="panel service-panel" style={{ marginTop: 15 }}>
-          <div className="panel-title">
-            <h3>Kubernetes Cluster & Workload Replicas</h3>
-            <span className="mcp-badge">{k8s?.connected ? `CONNECTED · ${k8s.context ?? "cluster"} (${k8s.serverVersion ?? "k8s"})` : k8s?.enabled === false ? "SIMULATION MODE" : "DISCONNECTED"}</span>
+            <aside className="right-stack">
+              <section className="panel alerts-panel">
+                <div className="panel-title"><h3>Quick Failure Simulator</h3><span className="live-dot">SANDBOX</span></div>
+                <p className="muted">Trigger a real controlled fault in <code>demo</code> to test end-to-end self-healing.</p>
+                <div className="quick-sim-form">
+                  <select value={simScenario} onChange={(e) => setSimScenario(e.target.value as SimulationScenario)}>
+                    {SCENARIO_LIST.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                  </select>
+                  <select value={simService} onChange={(e) => setSimService(e.target.value)}>
+                    <option value="driver-service">driver-service</option>
+                    <option value="pricing-service">pricing-service</option>
+                    <option value="payment-service">payment-service</option>
+                    <option value="ride-gateway">ride-gateway</option>
+                  </select>
+                </div>
+                <div className="sim-btn-row">
+                  <button className="launch-button" disabled={actioning} onClick={() => void startSimulation()}>Inject Failure</button>
+                  <button className="plain-button" disabled={actioning} onClick={() => void resetSimulations()}>Reset All</button>
+                </div>
+              </section>
+              <section className="panel actions-panel">
+                <div className="panel-title"><h3>Safe action gate</h3><Icon name="shield" size={17} /></div>
+                <p>Only allowlisted, namespace-scoped, reversible actions execute.</p>
+                <div className="policy-line"><span>Allowed</span><b>Scale · Restart · Rollback</b></div>
+                <div className="policy-line"><span>Mode</span><b className="safe">{snapshot.settings.remediationMode.toUpperCase()}</b></div>
+                <div className="policy-line"><span>Kill Switch</span><b className={snapshot.settings.killSwitch ? "red-text" : "safe"}>{snapshot.settings.killSwitch ? "ENABLED" : "STANDBY"}</b></div>
+                <div className="policy-line"><span>Audit Chain</span><b>{snapshot.auditIntegrity?.valid ? `VERIFIED (${snapshot.auditIntegrity.checkedCount})` : "CHECK"}</b></div>
+                {escalation?.required && <p className="escalation">Escalation: {escalation.details.join(" ")}</p>}
+              </section>
+            </aside>
           </div>
-          {!k8s ? <p className="muted">Checking Kubernetes cluster connection...</p> : !k8s.connected ? (
-            <p className="muted">{k8s.error ?? "Kubernetes cluster monitor offline."}</p>
-          ) : (
-            <div className="k8s-cluster-grid">
-              <div>
-                <b>Nodes ({k8s.summary.nodesReady}/{k8s.summary.nodesTotal} Ready)</b>
-                <div className="k8s-pill-row">
-                  {k8s.nodes.map((n) => <span key={n.name} className={`run-state ${n.ready ? "complete" : "blocked"}`}>{n.name}: {n.status} ({n.kubeletVersion})</span>)}
-                </div>
+
+          <div className="bottom-grid">
+            <section className="panel service-panel">
+              <div className="panel-title"><h3>Infrastructure & Service Health</h3><span className="live-dot">LIVE</span></div>
+              <div className="service-table">
+                {snapshot.services.length === 0 ? <p className="muted">No telemetry ingested yet. Launch a simulation or start load traffic.</p> : snapshot.services.map((service) => (
+                  <div className="service-row" key={service.name}>
+                    <span className={`health-dot ${service.health}`} />
+                    <b>{service.name}</b>
+                    <span className="service-health">{healthLabel[service.health]} · {formatTimestamp(service.lastSeen)}</span>
+                    <span>{service.latency} ms · CPU {service.cpuPercent ?? 0}%</span>
+                    <span className={service.errorRate > 2 ? "red-text" : "muted"}>{service.errorRate}% err · Mem {service.memoryPercent ?? 0}%</span>
+                  </div>
+                ))}
               </div>
-              <div>
-                <b>Namespaces ({k8s.summary.namespacesTotal})</b>
-                <div className="k8s-pill-row">
-                  {k8s.namespaces.map((ns) => <span key={ns.name} className="mcp-badge">{ns.name} ({ns.status})</span>)}
-                </div>
-              </div>
-              <div>
-                <b>Deployments ({k8s.summary.deploymentsHealthy}/{k8s.summary.deploymentsTotal} Healthy)</b>
-                <div className="k8s-pill-row">
-                  {k8s.deployments.length === 0 ? <small className="muted">No deployments in monitored namespaces yet.</small> : k8s.deployments.map((d) => (
-                    <span key={`${d.namespace}/${d.name}`} className={`run-state ${d.healthy ? "complete" : "blocked"}`}>{d.name} {d.readyReplicas}/{d.desiredReplicas}</span>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <b>Pods ({k8s.summary.podsRunning} Healthy / {k8s.summary.podsUnhealthy} Unhealthy)</b>
-                <div className="k8s-pill-row">
-                  {k8s.pods.length === 0 ? <small className="muted">No pods found in monitored namespaces.</small> : k8s.pods.map((p) => (
-                    <span key={`${p.namespace}/${p.name}`} className={`run-state ${p.healthy ? "complete" : "blocked"}`}>{p.service}: {p.reason}{p.restarts > 0 ? ` (${p.restarts} restarts)` : ""}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-      </> : <section className="workspace-view">
-        {view === "incidents" && <>
-          <div className="view-intro"><p>Active incidents, correlated alerts, Gemini diagnosis, approval workflow, and before/after recovery verification.</p><button className="plain-button" onClick={() => void load()}>Refresh</button></div>
-          <div className="view-grid incidents-view">
-            <section className="panel list-panel">
-              <div className="panel-title"><h3>Incident History</h3><span className="count-pill">{snapshot.incidents.length}</span></div>
-              {snapshot.incidents.length === 0 ? <p className="muted report-empty">No incidents recorded yet.</p> : snapshot.incidents.map((incident) => (
-                <button className={`incident-list-row ${incident.id === active.id ? "selected" : ""}`} key={incident.id} onClick={() => setSelected(incident.id)}>
-                  <span className={`severity-dot ${incident.severity}`} />
-                  <span><b>{incident.title}</b><small>{incident.id} · {incident.service} · {incident.detectionMethod ?? "auto"}</small></span>
-                  <strong className={incident.status}>{incident.status}</strong>
-                </button>
-              ))}
             </section>
-            <section className="panel detail-panel">
-              <div className="panel-title"><h3>{active.id || "Incident Detail"}</h3><span className={`severity ${active.severity}`}>{active.severity}</span></div>
-              <h2>{active.title}</h2>
-              <p className="detail-summary">{diag?.incidentSummary ?? active.investigation?.rootCause ?? active.summary ?? active.signal}</p>
-              <div className="detail-stats">
-                <span><b>{active.investigation?.plan.action ?? "pending"}</b>Action ({diag?.recoveryRisk ?? "low"} risk)</span>
-                <span><b>{diag?.mode ?? "deterministic"}</b>Provenance</span>
-                <span><b>{active.investigation?.recoveryTiming ? `${active.investigation.recoveryTiming.durationMs} ms` : active.status}</b>Recovery timing</span>
-              </div>
-              {active.correlatedSignals && active.correlatedSignals.length > 1 && (
-                <div className="report-section"><h3>Correlated Signals ({active.correlatedSignals.length})</h3><ul>{active.correlatedSignals.map((s) => <li key={s}>{s}</li>)}</ul></div>
-              )}
-              {diag && (
-                <div className="report-section">
-                  <h3>{diag.isGeminiGenerated ? "Gemini AI Diagnosis" : "AI / Deterministic Diagnosis"}</h3>
-                  <p><b>Root cause:</b> {diag.probableRootCause ?? diag.rootCause}</p>
-                  <p><b>Affected services:</b> {(diag.affectedServices ?? [active.service]).join(", ")}</p>
-                  <p><b>Verification strategy:</b> {diag.verificationStrategy}</p>
-                  <p><b>Cost insight:</b> {diag.costOptimizationNote}</p>
-                </div>
-              )}
-              {active.investigation?.beforeHealth && active.investigation?.afterHealth && (
-                <div className="report-section">
-                  <h3>Before vs After Recovery Verification</h3>
-                  <div className="before-after-grid">
-                    <div><b>Before</b><small>p95: {String(active.investigation.beforeHealth.p95LatencyMs ?? 0)} ms · Err: {String(active.investigation.beforeHealth.errorRate ?? 0)}% · CPU: {String(active.investigation.beforeHealth.cpuPercent ?? 0)}%</small></div>
-                    <div><b>After</b><small>p95: {String(active.investigation.afterHealth.p95LatencyMs ?? 0)} ms · Err: {String(active.investigation.afterHealth.errorRate ?? 0)}% · CPU: {String(active.investigation.afterHealth.cpuPercent ?? 0)}%</small></div>
+            <DependencyTopologySvg snapshot={snapshot} />
+          </div>
+
+          <section className="panel service-panel" style={{ marginTop: 15 }}>
+            <div className="panel-title">
+              <h3>Kubernetes Cluster & Workload Replicas</h3>
+              <span className="mcp-badge">{k8s?.connected ? `CONNECTED · ${k8s.context ?? "cluster"} (${k8s.serverVersion ?? "k8s"})` : k8s?.enabled === false ? "SIMULATION MODE" : "DISCONNECTED"}</span>
+            </div>
+            {!k8s ? <p className="muted">Checking Kubernetes cluster connection...</p> : !k8s.connected ? (
+              <p className="muted">{k8s.error ?? "Kubernetes cluster monitor offline."}</p>
+            ) : (
+              <div className="k8s-cluster-grid">
+                <div>
+                  <b>Nodes ({k8s.summary.nodesReady}/{k8s.summary.nodesTotal} Ready)</b>
+                  <div className="k8s-pill-row">
+                    {k8s.nodes.map((n) => <span key={n.name} className={`run-state ${n.ready ? "complete" : "blocked"}`}>{n.name}: {n.status} ({n.kubeletVersion})</span>)}
                   </div>
                 </div>
-              )}
-              {active.investigation?.observability && (
-                <div className="report-section">
-                  <h3>Live Prometheus, Loki & Tempo Evidence</h3>
-                  <p><b>Prometheus:</b> {active.investigation.observability.prometheus?.detail ?? "unavailable"}</p>
-                  <p><b>Loki Logs:</b> {active.investigation.observability.loki?.detail ?? "unavailable"}</p>
-                  <p><b>Tempo Traces:</b> {active.investigation.observability.tempo?.detail ?? "unavailable"}</p>
-                  {(active.investigation.observability.tempo?.traceIds ?? []).length > 0 && (
-                    <div className="k8s-pill-row" style={{ marginTop: 6 }}>
-                      {active.investigation.observability.tempo!.traceIds.slice(0, 5).map((tid) => (
-                        <button key={tid} className="plain-button" onClick={() => void inspectTrace(tid)}>Inspect trace {tid.slice(0, 12)}…</button>
-                      ))}
-                    </div>
-                  )}
+                <div>
+                  <b>Namespaces ({k8s.summary.namespacesTotal})</b>
+                  <div className="k8s-pill-row">
+                    {k8s.namespaces.map((ns) => <span key={ns.name} className="mcp-badge">{ns.name} ({ns.status})</span>)}
+                  </div>
                 </div>
-              )}
-            </section>
-          </div>
-        </>}
-
-        {view === "simulations" && <>
-          <div className="view-intro"><p>Execute controlled failure scenarios only in authorized test namespaces ({snapshot.settings.allowedNamespaces.join(", ")}). Production is always blocked.</p><button className="plain-button" disabled={actioning} onClick={() => void resetSimulations()}>Reset all simulations</button></div>
-          <div className="view-grid">
-            <section className="panel detail-panel">
-              <div className="panel-title"><h3>Launch Controlled Failure</h3><span className="mcp-badge">10 SCENARIOS</span></div>
-              <div className="sim-controls">
-                <label><span>Target Service</span><select value={simService} onChange={(e) => setSimService(e.target.value)}><option value="driver-service">driver-service</option><option value="pricing-service">pricing-service</option><option value="payment-service">payment-service</option><option value="ride-gateway">ride-gateway</option><option value="checkout-service">checkout-service</option></select></label>
-                <label><span>Target Namespace</span><select value={simNamespace} onChange={(e) => setSimNamespace(e.target.value)}><option value="demo">demo (authorized)</option><option value="staging">staging (authorized)</option><option value="production">production (blocked test)</option></select></label>
+                <div>
+                  <b>Deployments ({k8s.summary.deploymentsHealthy}/{k8s.summary.deploymentsTotal} Healthy)</b>
+                  <div className="k8s-pill-row">
+                    {k8s.deployments.length === 0 ? <small className="muted">No deployments in monitored namespaces yet.</small> : k8s.deployments.map((d) => (
+                      <span key={`${d.namespace}/${d.name}`} className={`run-state ${d.healthy ? "complete" : "blocked"}`}>{d.name} {d.readyReplicas}/{d.desiredReplicas}</span>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <b>Pods ({k8s.summary.podsRunning} Healthy / {k8s.summary.podsUnhealthy} Unhealthy)</b>
+                  <div className="k8s-pill-row">
+                    {k8s.pods.length === 0 ? <small className="muted">No pods found in monitored namespaces.</small> : k8s.pods.map((p) => (
+                      <span key={`${p.namespace}/${p.name}`} className={`run-state ${p.healthy ? "complete" : "blocked"}`}>{p.service}: {p.reason}{p.restarts > 0 ? ` (${p.restarts} restarts)` : ""}</span>
+                    ))}
+                  </div>
+                </div>
               </div>
-              <div className="scenario-grid">
-                {SCENARIO_LIST.map((s) => (
-                  <button key={s.id} className="scenario-card" disabled={actioning} onClick={() => void startSimulation(s.id, simService, simNamespace)}>
-                    <b>{s.label}</b>
-                    <small>{s.description}</small>
+            )}
+          </section>
+        </> : <section className="workspace-view">
+          {view === "incidents" && <>
+            <div className="view-intro"><p>Active incidents, correlated alerts, Gemini diagnosis, approval workflow, and before/after recovery verification.</p><button className="plain-button" onClick={() => void load()}>Refresh</button></div>
+            <div className="view-grid incidents-view">
+              <section className="panel list-panel">
+                <div className="panel-title"><h3>Incident History</h3><span className="count-pill">{snapshot.incidents.length}</span></div>
+                {snapshot.incidents.length === 0 ? <p className="muted report-empty">No incidents recorded yet.</p> : snapshot.incidents.map((incident) => (
+                  <button className={`incident-list-row ${incident.id === active.id ? "selected" : ""}`} key={incident.id} onClick={() => setSelected(incident.id)}>
+                    <span className={`severity-dot ${incident.severity}`} />
+                    <span><b>{incident.title}</b><small>{incident.id} · {incident.service} · {incident.detectionMethod ?? "auto"}</small></span>
+                    <strong className={incident.status}>{incident.status}</strong>
                   </button>
                 ))}
-              </div>
-            </section>
-            <section className="panel detail-panel">
-              <div className="panel-title"><h3>Active Simulations</h3><span className="count-pill">{(snapshot.simulations ?? []).length}</span></div>
-              {(snapshot.simulations ?? []).length === 0 ? <p className="muted report-empty">No simulations currently running. Select any scenario on the left to inject a fault and trigger automatic detection + self-healing.</p> : (
-                <div className="eval-case-table">
-                  {(snapshot.simulations ?? []).map((sim) => (
-                    <div className="eval-case-row" key={sim.id}>
-                      <div><b>{sim.scenario} → {sim.service}</b><small>{sim.description} · Started {formatTimestamp(sim.startedAt)} · {sim.samplesEmitted} samples</small></div>
-                      <span className={`severity ${sim.severity}`}>{sim.severity}</span>
-                      <button className="plain-button" onClick={() => void resetSimulations(sim.service)}>Stop & Heal</button>
-                    </div>
-                  ))}
+              </section>
+              <section className="panel detail-panel">
+                <div className="panel-title">
+                  <h3>{active.id || "Incident Detail"}</h3>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    {active.id && (
+                      <>
+                        <button className="plain-button" disabled={reanalyzing} onClick={() => void reanalyzeIncident(active.id)}>
+                          {reanalyzing ? "Analyzing..." : "Re-Analyze"}
+                        </button>
+                        <a className="plain-button" href={`/api/incidents/${encodeURIComponent(active.id)}/report`}>Postmortem .md</a>
+                        <a className="plain-button" href={`/api/incidents/${encodeURIComponent(active.id)}/report?format=json`}>.json</a>
+                      </>
+                    )}
+                    <span className={`severity ${active.severity}`}>{active.severity}</span>
+                  </div>
                 </div>
-              )}
-            </section>
-          </div>
-        </>}
-
-        {view === "observability" && <>
-          <div className="view-intro">
-            <p>Live Prometheus, Grafana, Loki, Tempo, OpenTelemetry, Kubernetes cluster state, and service topology updated at {formatTimestamp(obsMetrics?.collectedAt ?? snapshot.generatedAt)}.</p>
-            <div className="eval-actions">
-              <a className="plain-button" href={obsStatus?.grafanaPublicUrl ?? "http://localhost:30300"} target="_blank" rel="noreferrer">Open Grafana UI ↗</a>
-              <button className="plain-button" onClick={() => { void load(); void loadK8s(); void loadObservability(); void loadLokiLogs(); void loadTempoTraces(); }}>Refresh Stack</button>
-            </div>
-          </div>
-
-          <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
-            <div className="panel-title">
-              <h3>Observability Stack Status & Prometheus Scrape Targets</h3>
-              <span className="mcp-badge">{obsStatus?.prometheusTargets.available ? `${obsStatus.prometheusTargets.up}/${obsStatus.prometheusTargets.total} TARGETS UP` : "CHECKING"}</span>
-            </div>
-            {!obsStatus ? <p className="muted" style={{ marginTop: 10 }}>Checking Prometheus, Alertmanager, Loki, Tempo, OTel Collector, and Grafana...</p> : (
-              <div className="k8s-pill-row" style={{ marginTop: 10 }}>
-                {Object.values(obsStatus.components).map((comp) => (
-                  <span key={comp.name} className={`run-state ${comp.available ? "complete" : "blocked"}`} title={comp.detail}>
-                    {comp.name}: {comp.available ? "HEALTHY" : "UNAVAILABLE"}
-                  </span>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
-            <div className="panel-title">
-              <h3>Prometheus Live Cluster, Pod & Application Metrics</h3>
-              <span className="mcp-badge">{obsMetrics?.available ? `PROMETHEUS LIVE · ${formatTimestamp(obsMetrics.collectedAt)}` : "PROMETHEUS UNAVAILABLE"}</span>
-            </div>
-            {!obsMetrics || !obsMetrics.available || !obsMetrics.infrastructure ? (
-              <p className="muted" style={{ marginTop: 10 }}>{obsMetrics?.error ?? "Prometheus metrics endpoint unavailable — real data only (no mock metrics)."}</p>
-            ) : (
-              <>
-                <div className="stats-grid" style={{ marginTop: 12, marginBottom: 14 }}>
-                  <article className="stat-card"><div className="stat-label">CLUSTER CPU</div><strong>{obsMetrics.infrastructure.cpuUtilizationPercent}%</strong><p className="muted">{obsMetrics.infrastructure.cpuCoresUsed} / {obsMetrics.infrastructure.cpuCoresCapacity} cores</p></article>
-                  <article className="stat-card"><div className="stat-label">CLUSTER MEMORY</div><strong>{obsMetrics.infrastructure.memoryUtilizationPercent}%</strong><p className="muted">{obsMetrics.infrastructure.memoryUsedMb} / {obsMetrics.infrastructure.memoryCapacityMb} MiB</p></article>
-                  <article className="stat-card"><div className="stat-label">DISK FS USAGE</div><strong>{obsMetrics.infrastructure.diskUsedGb}<small> GB</small></strong><p className="muted">Container ephemeral/root FS</p></article>
-                  <article className="stat-card"><div className="stat-label">NETWORK RX / TX</div><strong>{obsMetrics.infrastructure.networkRxKbps}<small> KB/s</small></strong><p className="muted">Tx: {obsMetrics.infrastructure.networkTxKbps} KB/s</p></article>
+                <h2>{active.title}</h2>
+                <p className="detail-summary">{diag?.incidentSummary ?? active.investigation?.rootCause ?? active.summary ?? active.signal}</p>
+                <div className="detail-stats">
+                  <span><b>{active.investigation?.plan.action ?? "pending"}</b>Action ({diag?.recoveryRisk ?? "low"} risk)</span>
+                  <span><b>{diag?.mode ?? "deterministic"}</b>Provenance</span>
+                  <span><b>{active.investigation?.recoveryTiming ? `${active.investigation.recoveryTiming.durationMs} ms` : active.status}</b>Recovery timing</span>
                 </div>
-                <div className="k8s-cluster-grid">
-                  <div>
-                    <b>Application RED Metrics from Prometheus ({obsMetrics.applications.length})</b>
-                    <div className="eval-case-table">
-                      {obsMetrics.applications.length === 0 ? <small className="muted">Generate traffic on ride-gateway to populate HTTP rate/latency histograms.</small> : obsMetrics.applications.map((a) => (
-                        <div className="eval-case-row" key={`${a.namespace}/${a.service}`}>
-                          <div><b>{a.namespace}/{a.service}</b><small>RPS: {a.rps}/s · 5xx Err: {a.errorRatePercent}% · p95: {a.p95LatencyMs} ms</small></div>
-                          <span className={`run-state ${a.up === false || a.errorRatePercent > 10 ? "blocked" : "complete"}`}>{a.up === false ? "DOWN" : "UP"}</span>
-                        </div>
+                {active.investigation?.critiqueNote && (
+                  <div className="report-section">
+                    <h3>AI Critique / Double-Check</h3>
+                    <p>{active.investigation.critiqueNote}</p>
+                  </div>
+                )}
+                {similarStats && similarStats.count > 0 && (
+                  <div className="report-section">
+                    <h3>Similar Past Incidents ({similarStats.count})</h3>
+                    <p>
+                      Resolved: {similarStats.resolved}/{similarStats.count}
+                      {similarStats.lastFinalAction ? ` · Prior effective action: ${similarStats.lastFinalAction}` : ""}
+                      {similarStats.medianMttrSeconds !== null ? ` · Median MTTR: ${similarStats.medianMttrSeconds}s` : ""}
+                    </p>
+                  </div>
+                )}
+                {(active.investigation?.evidenceItems?.length ?? 0) > 0 && (
+                  <div className="report-section">
+                    <h3>Bound Evidence Ledger ({active.investigation!.evidenceItems!.length})</h3>
+                    <ul>
+                      {active.investigation!.evidenceItems!.map((ev) => (
+                        <li key={ev.id}>
+                          <code>{ev.id}</code> [{ev.kind}/{ev.source}] <b>{ev.query}</b>: {ev.observed}
+                        </li>
                       ))}
+                    </ul>
+                  </div>
+                )}
+                {active.correlatedSignals && active.correlatedSignals.length > 1 && (
+                  <div className="report-section"><h3>Correlated Signals ({active.correlatedSignals.length})</h3><ul>{active.correlatedSignals.map((s) => <li key={s}>{s}</li>)}</ul></div>
+                )}
+                {diag && (
+                  <div className="report-section">
+                    <h3>{diag.isGeminiGenerated ? "Gemini AI Diagnosis" : "AI / Deterministic Diagnosis"}</h3>
+                    <p><b>Root cause:</b> {diag.probableRootCause ?? diag.rootCause}</p>
+                    <p><b>Affected services:</b> {(diag.affectedServices ?? [active.service]).join(", ")}</p>
+                    <p><b>Verification strategy:</b> {diag.verificationStrategy}</p>
+                    <p><b>Cost insight:</b> {diag.costOptimizationNote}</p>
+                  </div>
+                )}
+                {active.investigation?.beforeHealth && active.investigation?.afterHealth && (
+                  <div className="report-section">
+                    <h3>Before vs After Recovery Verification</h3>
+                    <div className="before-after-grid">
+                      <div><b>Before</b><small>p95: {String(active.investigation.beforeHealth.p95LatencyMs ?? 0)} ms · Err: {String(active.investigation.beforeHealth.errorRate ?? 0)}% · CPU: {String(active.investigation.beforeHealth.cpuPercent ?? 0)}%</small></div>
+                      <div><b>After</b><small>p95: {String(active.investigation.afterHealth.p95LatencyMs ?? 0)} ms · Err: {String(active.investigation.afterHealth.errorRate ?? 0)}% · CPU: {String(active.investigation.afterHealth.cpuPercent ?? 0)}%</small></div>
                     </div>
                   </div>
-                  <div>
-                    <b>Prometheus Alerts ({obsMetrics.firingAlerts.length} active / {obsStatus?.recentAlerts.length ?? 0} logged)</b>
-                    <div className="eval-case-table">
-                      {obsMetrics.firingAlerts.length === 0 && (obsStatus?.recentAlerts.length ?? 0) === 0 ? (
-                        <small className="muted">No active or recent Prometheus Alertmanager alerts.</small>
-                      ) : (
-                        <>
-                          {obsMetrics.firingAlerts.map((a, idx) => (
-                            <div className="eval-case-row" key={`${a.name}-${idx}`}>
-                              <div><b>{a.name} ({a.state})</b><small>{a.namespace}/{a.service} · {a.summary}</small></div>
-                              <span className={`severity ${a.severity}`}>{a.severity}</span>
-                            </div>
-                          ))}
-                          {(obsStatus?.recentAlerts ?? []).slice(0, 6).map((a) => (
-                            <div className="eval-case-row" key={a.id}>
-                              <div><b>{a.alertname} ({a.status})</b><small>{a.namespace}/{a.service} · {a.summary}</small></div>
-                              <span className={`run-state ${a.status === "firing" ? "blocked" : "complete"}`}>{a.incidentId ?? a.status}</span>
-                            </div>
-                          ))}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
-
-          <div className="view-grid" style={{ marginBottom: 15 }}>
-            <section className="panel detail-panel">
-              <div className="panel-title">
-                <h3>Logs Explorer (Loki + Alloy)</h3>
-                <span className="mcp-badge">{lokiLogs?.available ? `${lokiLogs.entries.length} LOGS` : "UNAVAILABLE"}</span>
-              </div>
-              <div className="log-filter-grid">
-                <select value={logFilters.namespace} onChange={(e) => setLogFilters({ ...logFilters, namespace: e.target.value })}>
-                  <option value="all">All namespaces</option>
-                  <option value="demo">demo</option>
-                  <option value="sentinel-system">sentinel-system</option>
-                  <option value="monitoring">monitoring</option>
-                </select>
-                <input placeholder="Service filter" value={logFilters.service} onChange={(e) => setLogFilters({ ...logFilters, service: e.target.value })} />
-                <select value={logFilters.severity} onChange={(e) => setLogFilters({ ...logFilters, severity: e.target.value })}>
-                  <option value="all">All levels</option>
-                  <option value="error">error</option>
-                  <option value="warn">warn</option>
-                  <option value="info">info</option>
-                </select>
-                <input placeholder="Search text / traceId" value={logFilters.search} onChange={(e) => setLogFilters({ ...logFilters, search: e.target.value })} />
-                <button className="plain-button" onClick={() => void loadLokiLogs()}>Query Loki</button>
-              </div>
-              {!lokiLogs?.available ? <p className="muted" style={{ marginTop: 10 }}>{lokiLogs?.error ?? "Loki unreachable."}</p> : (
-                <div className="eval-case-table" style={{ maxHeight: 320, overflowY: "auto" }}>
-                  {lokiLogs.entries.length === 0 ? <small className="muted">No matching Loki log entries in the last hour.</small> : lokiLogs.entries.map((entry, idx) => (
-                    <div className="eval-case-row" key={`${entry.timestamp}-${idx}`}>
-                      <div>
-                        <b>{formatTimestamp(entry.timestamp)} · {entry.namespace}/{entry.service} ({entry.pod})</b>
-                        <small>{entry.message}</small>
+                )}
+                {active.investigation?.observability && (
+                  <div className="report-section">
+                    <h3>Live Prometheus, Loki & Tempo Evidence</h3>
+                    <p><b>Prometheus:</b> {active.investigation.observability.prometheus?.detail ?? "unavailable"}</p>
+                    <p><b>Loki Logs:</b> {active.investigation.observability.loki?.detail ?? "unavailable"}</p>
+                    <p><b>Tempo Traces:</b> {active.investigation.observability.tempo?.detail ?? "unavailable"}</p>
+                    {(active.investigation.observability.tempo?.traceIds ?? []).length > 0 && (
+                      <div className="k8s-pill-row" style={{ marginTop: 6 }}>
+                        {active.investigation.observability.tempo!.traceIds.slice(0, 5).map((tid) => (
+                          <button key={tid} className="plain-button" onClick={() => void inspectTrace(tid)}>Inspect trace {tid.slice(0, 12)}…</button>
+                        ))}
                       </div>
-                      <span className={`run-state ${entry.level === "error" ? "blocked" : "complete"}`}>{entry.level}</span>
-                      {entry.traceId && <button className="plain-button" onClick={() => void inspectTrace(entry.traceId!)}>{entry.traceId.slice(0, 8)}…</button>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>}
 
-            <section className="panel detail-panel">
-              <div className="panel-title">
-                <h3>Distributed Tracing (Tempo + OTel)</h3>
-                <span className="mcp-badge">{tempoTraces?.available ? `${tempoTraces.traces.length} TRACES` : "UNAVAILABLE"}</span>
-              </div>
-              <div className="trace-filter-grid">
-                <select value={traceServiceFilter} onChange={(e) => { setTraceServiceFilter(e.target.value); void loadTempoTraces(e.target.value); }}>
-                  <option value="">All services</option>
-                  <option value="ride-gateway">ride-gateway</option>
-                  <option value="driver-service">driver-service</option>
-                  <option value="pricing-service">pricing-service</option>
-                  <option value="payment-service">payment-service</option>
-                  <option value="sentinel-api">sentinel-api</option>
-                  <option value="sentinel-analyzer">sentinel-analyzer</option>
-                </select>
-                <button className="plain-button" onClick={() => void loadTempoTraces()}>Load Traces</button>
-              </div>
-              {!tempoTraces?.available ? <p className="muted" style={{ marginTop: 10 }}>{tempoTraces?.error ?? "Tempo unreachable."}</p> : (
-                <div className="eval-case-table" style={{ maxHeight: 220, overflowY: "auto" }}>
-                  {tempoTraces.traces.length === 0 ? <small className="muted">No recent traces in Tempo. Send traffic to ride-gateway.</small> : tempoTraces.traces.map((t) => (
-                    <button key={t.traceID} className="eval-case-row" style={{ width: "100%", textAlign: "left", cursor: "pointer" }} onClick={() => void inspectTrace(t.traceID)}>
-                      <div><b>{t.rootServiceName} · {t.rootTraceName}</b><small className="mono">{t.traceID} · {t.durationMs} ms · {t.spanSetCount} spans</small></div>
-                      <span className={`run-state ${t.errorCount > 0 ? "blocked" : "complete"}`}>{t.errorCount > 0 ? `${t.errorCount} err` : "ok"}</span>
+          {view === "simulations" && <>
+            <div className="view-intro"><p>Execute controlled failure scenarios only in authorized test namespaces ({snapshot.settings.allowedNamespaces.join(", ")}). Production is always blocked.</p><button className="plain-button" disabled={actioning} onClick={() => void resetSimulations()}>Reset all simulations</button></div>
+            <div className="view-grid">
+              <section className="panel detail-panel">
+                <div className="panel-title"><h3>Launch Controlled Failure</h3><span className="mcp-badge">10 SCENARIOS</span></div>
+                <div className="sim-controls">
+                  <label><span>Target Service</span><select value={simService} onChange={(e) => setSimService(e.target.value)}><option value="driver-service">driver-service</option><option value="pricing-service">pricing-service</option><option value="payment-service">payment-service</option><option value="ride-gateway">ride-gateway</option><option value="checkout-service">checkout-service</option></select></label>
+                  <label><span>Target Namespace</span><select value={simNamespace} onChange={(e) => setSimNamespace(e.target.value)}><option value="demo">demo (authorized)</option><option value="staging">staging (authorized)</option><option value="production">production (blocked test)</option></select></label>
+                </div>
+                <div className="scenario-grid">
+                  {SCENARIO_LIST.map((s) => (
+                    <button key={s.id} className="scenario-card" disabled={actioning} onClick={() => void startSimulation(s.id, simService, simNamespace)}>
+                      <b>{s.label}</b>
+                      <small>{s.description}</small>
                     </button>
                   ))}
                 </div>
-              )}
-              {selectedTrace && (
-                <div className="report-section" style={{ marginTop: 12 }}>
-                  <h3>Trace Waterfall · <span className="mono">{selectedTrace.traceId}</span></h3>
-                  {!selectedTrace.found ? <p className="muted">{selectedTrace.error ?? "Trace spans unavailable"}</p> : (
-                    <div className="eval-case-table">
-                      {selectedTrace.spans.map((sp) => (
-                        <div className="eval-case-row" key={sp.spanId}>
-                          <div><b>{sp.serviceName} → {sp.operationName}</b><small className="mono">span={sp.spanId}{sp.parentSpanId ? ` parent=${sp.parentSpanId}` : ""}{sp.errorMessage ? ` · ${sp.errorMessage}` : ""}</small></div>
-                          <span className={`run-state ${sp.statusCode === 2 ? "blocked" : "complete"}`}>{sp.durationMs} ms</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {selectedTrace.correlatedLogs.length > 0 && (
-                    <small className="muted" style={{ display: "block", marginTop: 8 }}>Correlated Loki Logs ({selectedTrace.correlatedLogs.length}): {selectedTrace.correlatedLogs[0]?.message}</small>
-                  )}
-                </div>
-              )}
-            </section>
-          </div>
-
-          <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
-            <div className="panel-title">
-              <h3>Live Kubernetes Cluster, Nodes & Workloads</h3>
-              <span className="mcp-badge">{k8s?.connected ? `${k8s.context ?? "cluster"} · ${k8s.serverVersion ?? ""} · ${formatTimestamp(k8s.checkedAt)}` : k8s?.enabled === false ? "SIMULATION ONLY" : "OFFLINE"}</span>
+              </section>
+              <section className="panel detail-panel">
+                <div className="panel-title"><h3>Active Simulations</h3><span className="count-pill">{(snapshot.simulations ?? []).length}</span></div>
+                {(snapshot.simulations ?? []).length === 0 ? <p className="muted report-empty">No simulations currently running. Select any scenario on the left to inject a fault and trigger automatic detection + self-healing.</p> : (
+                  <div className="eval-case-table">
+                    {(snapshot.simulations ?? []).map((sim) => (
+                      <div className="eval-case-row" key={sim.id}>
+                        <div><b>{sim.scenario} → {sim.service}</b><small>{sim.description} · Started {formatTimestamp(sim.startedAt)} · {sim.samplesEmitted} samples</small></div>
+                        <span className={`severity ${sim.severity}`}>{sim.severity}</span>
+                        <button className="plain-button" onClick={() => void resetSimulations(sim.service)}>Stop & Heal</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
-            {!k8s || !k8s.connected ? (
-              <p className="muted" style={{ marginTop: 10 }}>{k8s?.error ?? "Waiting for Kubernetes overview from Analyzer /k8s/overview."}</p>
-            ) : (
-              <>
-                <div className="k8s-cluster-grid" style={{ marginTop: 12 }}>
-                  <div>
-                    <b>Nodes ({k8s.summary.nodesReady}/{k8s.summary.nodesTotal} Ready)</b>
-                    <div className="eval-case-table">
-                      {k8s.nodes.map((n) => (
-                        <div className="eval-case-row" key={n.name}>
-                          <div><b>{n.name}</b><small>{n.kubeletVersion} · {n.osImage} ({n.architecture}) · CPU {n.cpuAllocatable} · Mem {n.memoryAllocatable}</small>{n.pressureConditions.length > 0 && <small className="red-text">Pressure: {n.pressureConditions.join(", ")}</small>}</div>
-                          <span className={`run-state ${n.ready ? "complete" : "blocked"}`}>{n.status}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <b>Deployments & Policies ({k8s.summary.deploymentsHealthy}/{k8s.summary.deploymentsTotal} Healthy)</b>
-                    <div className="eval-case-table">
-                      {k8s.deployments.length === 0 ? <small className="muted">No deployments found in monitored namespaces.</small> : k8s.deployments.map((d) => (
-                        <div className="eval-case-row" key={`${d.namespace}/${d.name}`}>
-                          <div><b>{d.namespace}/{d.name}</b><small>Ready {d.readyReplicas}/{d.desiredReplicas} · Available {d.availableReplicas} · Policy: {d.policyName ?? "default"} ({d.allowedActions.join(", ")})</small>{d.issue && <small className="red-text">{d.issue}</small>}</div>
-                          <span className={`run-state ${d.healthy ? "complete" : "blocked"}`}>{d.readyReplicas}/{d.desiredReplicas}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                <div className="k8s-cluster-grid" style={{ marginTop: 14 }}>
-                  <div>
-                    <b>Pods ({k8s.summary.podsRunning} Running / {k8s.summary.podsUnhealthy} Unhealthy)</b>
-                    <div className="eval-case-table">
-                      {k8s.pods.length === 0 ? <small className="muted">No pods running.</small> : k8s.pods.map((p) => (
-                        <div className="eval-case-row" key={`${p.namespace}/${p.name}`}>
-                          <div><b>{p.name}</b><small>Service: {p.service} · Phase: {p.phase} · Ready: {String(p.ready)} · Restarts: {p.restarts} · Node: {p.nodeName || "unscheduled"}</small></div>
-                          <span className={`run-state ${p.healthy ? "complete" : "blocked"}`}>{p.reason}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <b>Kubernetes Services ({k8s.services.length}) & Namespaces ({k8s.namespaces.length})</b>
-                    <div className="eval-case-table">
-                      {k8s.services.map((s) => (
-                        <div className="eval-case-row" key={`${s.namespace}/${s.name}`}>
-                          <div><b>{s.namespace}/{s.name} ({s.type})</b><small>ClusterIP: {s.clusterIP} · Ports: {s.ports.join(", ")} · Ready endpoints: {s.readyEndpoints}</small></div>
-                          <span className={`run-state ${s.healthy ? "complete" : "blocked"}`}>{s.readyEndpoints} ep</span>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="k8s-pill-row" style={{ marginTop: 10 }}>
-                      {k8s.namespaces.map((ns) => <span key={ns.name} className="mcp-badge">{ns.name}: {ns.status}</span>)}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
-          <div className="view-grid">
-            <DependencyTopologySvg snapshot={snapshot} />
-            <section className="panel telemetry-panel">
-              <div className="panel-title"><h3>Live Service Metrics & Anomalies</h3><span className="live-dot">LIVE</span></div>
-              {snapshot.services.length === 0 ? <p className="muted">Waiting for telemetry.</p> : (
-                <div className="eval-case-table">
-                  {snapshot.services.map((s) => (
-                    <div className="eval-case-row" key={s.name}>
-                      <div><b>{s.name} ({s.health})</b><small>p95: {s.latency}ms · Err: {s.errorRate}% · CPU: {s.cpuPercent ?? 0}% · Mem: {s.memoryPercent ?? 0}% · DB Err: {s.dbErrorRate ?? 0}%</small>{(s.anomalies ?? []).map((a) => <small key={a.detail} className="red-text">[{a.detectionType}] {a.detail}</small>)}</div>
-                      <span className="mcp-badge">{s.rps ?? 0} rps</span>
-                      <span className={`run-state ${s.health === "healthy" ? "complete" : "blocked"}`}>{s.health}</span>
-                    </div>
+          </>}
+
+          {view === "observability" && <>
+            <div className="view-intro">
+              <p>Live Prometheus, Grafana, Loki, Tempo, OpenTelemetry, Kubernetes cluster state, and service topology updated at {formatTimestamp(obsMetrics?.collectedAt ?? snapshot.generatedAt)}.</p>
+              <div className="eval-actions">
+                <a className="plain-button" href={obsStatus?.grafanaPublicUrl ?? "http://localhost:30300"} target="_blank" rel="noreferrer">Open Grafana UI ↗</a>
+                <button className="plain-button" onClick={() => { void load(); void loadK8s(); void loadObservability(); void loadLokiLogs(); void loadTempoTraces(); }}>Refresh Stack</button>
+              </div>
+            </div>
+
+            <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
+              <div className="panel-title">
+                <h3>Observability Stack Status & Prometheus Scrape Targets</h3>
+                <span className="mcp-badge">{obsStatus?.prometheusTargets.available ? `${obsStatus.prometheusTargets.up}/${obsStatus.prometheusTargets.total} TARGETS UP` : "CHECKING"}</span>
+              </div>
+              {!obsStatus ? <p className="muted" style={{ marginTop: 10 }}>Checking Prometheus, Alertmanager, Loki, Tempo, OTel Collector, and Grafana...</p> : (
+                <div className="k8s-pill-row" style={{ marginTop: 10 }}>
+                  {Object.values(obsStatus.components).map((comp) => (
+                    <span key={comp.name} className={`run-state ${comp.available ? "complete" : "blocked"}`} title={comp.detail}>
+                      {comp.name}: {comp.available ? "HEALTHY" : "UNAVAILABLE"}
+                    </span>
                   ))}
                 </div>
               )}
             </section>
-          </div>
-          <TelemetryGraphs telemetry={snapshot.telemetry} />
-        </>}
 
-        {view === "agents" && <>
-          <div className="view-intro"><p>Specialized 6-agent trace, system operational logs, learned knowledge base, and tamper-evident SHA-256 audit log.</p></div>
-          <div className="view-grid">
-            <section className="panel agent-panel">
-              <div className="panel-title"><h3>Multi-Agent Execution</h3><span className="mcp-badge">{diagLabel}</span></div>
-              {(active.investigation?.agents ?? workflow.map((w) => ({ agent: `${w.stage} agent`, status: w.state, durationMs: 0, summary: w.message }))).map((a) => (
-                <div className="agent-run-row" key={a.agent}><span className={`stage-dot ${a.status === "complete" ? "complete" : a.status === "blocked" ? "blocked" : "queued"}`}>✓</span><div><b>{a.agent} ({a.durationMs}ms)</b><p>{a.summary}</p></div><span className={`run-state ${a.status}`}>{a.status}</span></div>
-              ))}
-            </section>
-            <section className="panel detail-panel">
-              <div className="panel-title"><h3>Historical Knowledge Base</h3><span className="count-pill">{(snapshot.knowledgeBase ?? []).length}</span></div>
-              {(snapshot.knowledgeBase ?? []).length === 0 ? <p className="muted">Learned recovery outcomes will appear here after incidents complete.</p> : (
-                <div className="eval-case-table">
-                  {(snapshot.knowledgeBase ?? []).map((kb) => (
-                    <div className="eval-case-row" key={kb.id}>
-                      <div><b>{kb.service} · {kb.action}</b><small>{kb.cause} · Success {kb.successRate}% ({kb.successCount}/{kb.resolutionCount}) · Avg {kb.avgRecoverySeconds}s</small></div>
-                      <span className="mcp-badge">{kb.successRate}%</span>
+            <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
+              <div className="panel-title">
+                <h3>Prometheus Live Cluster, Pod & Application Metrics</h3>
+                <span className="mcp-badge">{obsMetrics?.available ? `PROMETHEUS LIVE · ${formatTimestamp(obsMetrics.collectedAt)}` : "PROMETHEUS UNAVAILABLE"}</span>
+              </div>
+              {!obsMetrics || !obsMetrics.available || !obsMetrics.infrastructure ? (
+                <p className="muted" style={{ marginTop: 10 }}>{obsMetrics?.error ?? "Prometheus metrics endpoint unavailable — real data only (no mock metrics)."}</p>
+              ) : (
+                <>
+                  <div className="stats-grid" style={{ marginTop: 12, marginBottom: 14 }}>
+                    <article className="stat-card"><div className="stat-label">CLUSTER CPU</div><strong>{obsMetrics.infrastructure.cpuUtilizationPercent}%</strong><p className="muted">{obsMetrics.infrastructure.cpuCoresUsed} / {obsMetrics.infrastructure.cpuCoresCapacity} cores</p></article>
+                    <article className="stat-card"><div className="stat-label">CLUSTER MEMORY</div><strong>{obsMetrics.infrastructure.memoryUtilizationPercent}%</strong><p className="muted">{obsMetrics.infrastructure.memoryUsedMb} / {obsMetrics.infrastructure.memoryCapacityMb} MiB</p></article>
+                    <article className="stat-card"><div className="stat-label">DISK FS USAGE</div><strong>{obsMetrics.infrastructure.diskUsedGb}<small> GB</small></strong><p className="muted">Container ephemeral/root FS</p></article>
+                    <article className="stat-card"><div className="stat-label">NETWORK RX / TX</div><strong>{obsMetrics.infrastructure.networkRxKbps}<small> KB/s</small></strong><p className="muted">Tx: {obsMetrics.infrastructure.networkTxKbps} KB/s</p></article>
+                  </div>
+                  <div className="k8s-cluster-grid">
+                    <div>
+                      <b>Application RED Metrics from Prometheus ({obsMetrics.applications.length})</b>
+                      <div className="eval-case-table">
+                        {obsMetrics.applications.length === 0 ? <small className="muted">Generate traffic on ride-gateway to populate HTTP rate/latency histograms.</small> : obsMetrics.applications.map((a) => (
+                          <div className="eval-case-row" key={`${a.namespace}/${a.service}`}>
+                            <div><b>{a.namespace}/{a.service}</b><small>RPS: {a.rps}/s · 5xx Err: {a.errorRatePercent}% · p95: {a.p95LatencyMs} ms</small></div>
+                            <span className={`run-state ${a.up === false || a.errorRatePercent > 10 ? "blocked" : "complete"}`}>{a.up === false ? "DOWN" : "UP"}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
+                    <div>
+                      <b>Prometheus Alerts ({obsMetrics.firingAlerts.length} active / {obsStatus?.recentAlerts.length ?? 0} logged)</b>
+                      <div className="eval-case-table">
+                        {obsMetrics.firingAlerts.length === 0 && (obsStatus?.recentAlerts.length ?? 0) === 0 ? (
+                          <small className="muted">No active or recent Prometheus Alertmanager alerts.</small>
+                        ) : (
+                          <>
+                            {obsMetrics.firingAlerts.map((a, idx) => (
+                              <div className="eval-case-row" key={`${a.name}-${idx}`}>
+                                <div><b>{a.name} ({a.state})</b><small>{a.namespace}/{a.service} · {a.summary}</small></div>
+                                <span className={`severity ${a.severity}`}>{a.severity}</span>
+                              </div>
+                            ))}
+                            {(obsStatus?.recentAlerts ?? []).slice(0, 6).map((a) => (
+                              <div className="eval-case-row" key={a.id}>
+                                <div><b>{a.alertname} ({a.status})</b><small>{a.namespace}/{a.service} · {a.summary}</small></div>
+                                <span className={`run-state ${a.status === "firing" ? "blocked" : "complete"}`}>{a.incidentId ?? a.status}</span>
+                              </div>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </section>
+
+            <div className="view-grid" style={{ marginBottom: 15 }}>
+              <section className="panel detail-panel">
+                <div className="panel-title">
+                  <h3>Logs Explorer (Loki + Alloy)</h3>
+                  <span className="mcp-badge">{lokiLogs?.available ? `${lokiLogs.entries.length} LOGS` : "UNAVAILABLE"}</span>
+                </div>
+                <div className="log-filter-grid">
+                  <select value={logFilters.namespace} onChange={(e) => setLogFilters({ ...logFilters, namespace: e.target.value })}>
+                    <option value="all">All namespaces</option>
+                    <option value="demo">demo</option>
+                    <option value="sentinel-system">sentinel-system</option>
+                    <option value="monitoring">monitoring</option>
+                  </select>
+                  <input placeholder="Service filter" value={logFilters.service} onChange={(e) => setLogFilters({ ...logFilters, service: e.target.value })} />
+                  <select value={logFilters.severity} onChange={(e) => setLogFilters({ ...logFilters, severity: e.target.value })}>
+                    <option value="all">All levels</option>
+                    <option value="error">error</option>
+                    <option value="warn">warn</option>
+                    <option value="info">info</option>
+                  </select>
+                  <input placeholder="Search text / traceId" value={logFilters.search} onChange={(e) => setLogFilters({ ...logFilters, search: e.target.value })} />
+                  <button className="plain-button" onClick={() => void loadLokiLogs()}>Query Loki</button>
+                </div>
+                {!lokiLogs?.available ? <p className="muted" style={{ marginTop: 10 }}>{lokiLogs?.error ?? "Loki unreachable."}</p> : (
+                  <div className="eval-case-table" style={{ maxHeight: 320, overflowY: "auto" }}>
+                    {lokiLogs.entries.length === 0 ? <small className="muted">No matching Loki log entries in the last hour.</small> : lokiLogs.entries.map((entry, idx) => (
+                      <div className="eval-case-row" key={`${entry.timestamp}-${idx}`}>
+                        <div>
+                          <b>{formatTimestamp(entry.timestamp)} · {entry.namespace}/{entry.service} ({entry.pod})</b>
+                          <small>{entry.message}</small>
+                        </div>
+                        <span className={`run-state ${entry.level === "error" ? "blocked" : "complete"}`}>{entry.level}</span>
+                        {entry.traceId && <button className="plain-button" onClick={() => void inspectTrace(entry.traceId!)}>{entry.traceId.slice(0, 8)}…</button>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="panel detail-panel">
+                <div className="panel-title">
+                  <h3>Distributed Tracing (Tempo + OTel)</h3>
+                  <span className="mcp-badge">{tempoTraces?.available ? `${tempoTraces.traces.length} TRACES` : "UNAVAILABLE"}</span>
+                </div>
+                <div className="trace-filter-grid">
+                  <select value={traceServiceFilter} onChange={(e) => { setTraceServiceFilter(e.target.value); void loadTempoTraces(e.target.value); }}>
+                    <option value="">All services</option>
+                    <option value="ride-gateway">ride-gateway</option>
+                    <option value="driver-service">driver-service</option>
+                    <option value="pricing-service">pricing-service</option>
+                    <option value="payment-service">payment-service</option>
+                    <option value="sentinel-api">sentinel-api</option>
+                    <option value="sentinel-analyzer">sentinel-analyzer</option>
+                  </select>
+                  <button className="plain-button" onClick={() => void loadTempoTraces()}>Load Traces</button>
+                </div>
+                {!tempoTraces?.available ? <p className="muted" style={{ marginTop: 10 }}>{tempoTraces?.error ?? "Tempo unreachable."}</p> : (
+                  <div className="eval-case-table" style={{ maxHeight: 220, overflowY: "auto" }}>
+                    {tempoTraces.traces.length === 0 ? <small className="muted">No recent traces in Tempo. Send traffic to ride-gateway.</small> : tempoTraces.traces.map((t) => (
+                      <button key={t.traceID} className="eval-case-row" style={{ width: "100%", textAlign: "left", cursor: "pointer" }} onClick={() => void inspectTrace(t.traceID)}>
+                        <div><b>{t.rootServiceName} · {t.rootTraceName}</b><small className="mono">{t.traceID} · {t.durationMs} ms · {t.spanSetCount} spans</small></div>
+                        <span className={`run-state ${t.errorCount > 0 ? "blocked" : "complete"}`}>{t.errorCount > 0 ? `${t.errorCount} err` : "ok"}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {selectedTrace && (
+                  <div className="report-section" style={{ marginTop: 12 }}>
+                    <h3>Trace Waterfall · <span className="mono">{selectedTrace.traceId}</span></h3>
+                    {!selectedTrace.found ? <p className="muted">{selectedTrace.error ?? "Trace spans unavailable"}</p> : (
+                      <div className="eval-case-table">
+                        {selectedTrace.spans.map((sp) => (
+                          <div className="eval-case-row" key={sp.spanId}>
+                            <div><b>{sp.serviceName} → {sp.operationName}</b><small className="mono">span={sp.spanId}{sp.parentSpanId ? ` parent=${sp.parentSpanId}` : ""}{sp.errorMessage ? ` · ${sp.errorMessage}` : ""}</small></div>
+                            <span className={`run-state ${sp.statusCode === 2 ? "blocked" : "complete"}`}>{sp.durationMs} ms</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {selectedTrace.correlatedLogs.length > 0 && (
+                      <small className="muted" style={{ display: "block", marginTop: 8 }}>Correlated Loki Logs ({selectedTrace.correlatedLogs.length}): {selectedTrace.correlatedLogs[0]?.message}</small>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <section className="panel eval-panel" style={{ marginTop: 0, marginBottom: 15 }}>
+              <div className="panel-title">
+                <h3>Live Kubernetes Cluster, Nodes & Workloads</h3>
+                <span className="mcp-badge">{k8s?.connected ? `${k8s.context ?? "cluster"} · ${k8s.serverVersion ?? ""} · ${formatTimestamp(k8s.checkedAt)}` : k8s?.enabled === false ? "SIMULATION ONLY" : "OFFLINE"}</span>
+              </div>
+              {!k8s || !k8s.connected ? (
+                <p className="muted" style={{ marginTop: 10 }}>{k8s?.error ?? "Waiting for Kubernetes overview from Analyzer /k8s/overview."}</p>
+              ) : (
+                <>
+                  <div className="k8s-cluster-grid" style={{ marginTop: 12 }}>
+                    <div>
+                      <b>Nodes ({k8s.summary.nodesReady}/{k8s.summary.nodesTotal} Ready)</b>
+                      <div className="eval-case-table">
+                        {k8s.nodes.map((n) => (
+                          <div className="eval-case-row" key={n.name}>
+                            <div><b>{n.name}</b><small>{n.kubeletVersion} · {n.osImage} ({n.architecture}) · CPU {n.cpuAllocatable} · Mem {n.memoryAllocatable}</small>{n.pressureConditions.length > 0 && <small className="red-text">Pressure: {n.pressureConditions.join(", ")}</small>}</div>
+                            <span className={`run-state ${n.ready ? "complete" : "blocked"}`}>{n.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <b>Deployments & Policies ({k8s.summary.deploymentsHealthy}/{k8s.summary.deploymentsTotal} Healthy)</b>
+                      <div className="eval-case-table">
+                        {k8s.deployments.length === 0 ? <small className="muted">No deployments found in monitored namespaces.</small> : k8s.deployments.map((d) => (
+                          <div className="eval-case-row" key={`${d.namespace}/${d.name}`}>
+                            <div><b>{d.namespace}/{d.name}</b><small>Ready {d.readyReplicas}/{d.desiredReplicas} · Available {d.availableReplicas} · Policy: {d.policyName ?? "default"} ({d.allowedActions.join(", ")})</small>{d.issue && <small className="red-text">{d.issue}</small>}</div>
+                            <span className={`run-state ${d.healthy ? "complete" : "blocked"}`}>{d.readyReplicas}/{d.desiredReplicas}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="k8s-cluster-grid" style={{ marginTop: 14 }}>
+                    <div>
+                      <b>Pods ({k8s.summary.podsRunning} Running / {k8s.summary.podsUnhealthy} Unhealthy)</b>
+                      <div className="eval-case-table">
+                        {k8s.pods.length === 0 ? <small className="muted">No pods running.</small> : k8s.pods.map((p) => (
+                          <div className="eval-case-row" key={`${p.namespace}/${p.name}`}>
+                            <div><b>{p.name}</b><small>Service: {p.service} · Phase: {p.phase} · Ready: {String(p.ready)} · Restarts: {p.restarts} · Node: {p.nodeName || "unscheduled"}</small></div>
+                            <span className={`run-state ${p.healthy ? "complete" : "blocked"}`}>{p.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <b>Kubernetes Services ({k8s.services.length}) & Namespaces ({k8s.namespaces.length})</b>
+                      <div className="eval-case-table">
+                        {k8s.services.map((s) => (
+                          <div className="eval-case-row" key={`${s.namespace}/${s.name}`}>
+                            <div><b>{s.namespace}/{s.name} ({s.type})</b><small>ClusterIP: {s.clusterIP} · Ports: {s.ports.join(", ")} · Ready endpoints: {s.readyEndpoints}</small></div>
+                            <span className={`run-state ${s.healthy ? "complete" : "blocked"}`}>{s.readyEndpoints} ep</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="k8s-pill-row" style={{ marginTop: 10 }}>
+                        {k8s.namespaces.map((ns) => <span key={ns.name} className="mcp-badge">{ns.name}: {ns.status}</span>)}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </section>
+            <div className="view-grid">
+              <DependencyTopologySvg snapshot={snapshot} />
+              <section className="panel telemetry-panel">
+                <div className="panel-title"><h3>Live Service Metrics & Anomalies</h3><span className="live-dot">LIVE</span></div>
+                {snapshot.services.length === 0 ? <p className="muted">Waiting for telemetry.</p> : (
+                  <div className="eval-case-table">
+                    {snapshot.services.map((s) => (
+                      <div className="eval-case-row" key={s.name}>
+                        <div><b>{s.name} ({s.health})</b><small>p95: {s.latency}ms · Err: {s.errorRate}% · CPU: {s.cpuPercent ?? 0}% · Mem: {s.memoryPercent ?? 0}% · DB Err: {s.dbErrorRate ?? 0}%</small>{(s.anomalies ?? []).map((a) => <small key={a.detail} className="red-text">[{a.detectionType}] {a.detail}</small>)}</div>
+                        <span className="mcp-badge">{s.rps ?? 0} rps</span>
+                        <span className={`run-state ${s.health === "healthy" ? "complete" : "blocked"}`}>{s.health}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+            <TelemetryGraphs telemetry={snapshot.telemetry} />
+            <CustomProbeRegistrar targets={snapshot.probeTargets ?? []} authHeaders={authHeaders} onUpdated={load} setToast={setToast} />
+          </>}
+
+          {view === "agents" && <>
+            <div className="view-intro"><p>Specialized 6-agent trace, system operational logs, learned knowledge base, and tamper-evident SHA-256 audit log.</p></div>
+            <div className="view-grid">
+              <section className="panel agent-panel">
+                <div className="panel-title"><h3>Multi-Agent Execution</h3><span className="mcp-badge">{diagLabel}</span></div>
+                {(active.investigation?.agents ?? workflow.map((w) => ({ agent: `${w.stage} agent`, status: w.state, durationMs: 0, summary: w.message }))).map((a) => (
+                  <div className="agent-run-row" key={a.agent}><span className={`stage-dot ${a.status === "complete" ? "complete" : a.status === "blocked" ? "blocked" : "queued"}`}>✓</span><div><b>{a.agent} ({a.durationMs}ms)</b><p>{a.summary}</p></div><span className={`run-state ${a.status}`}>{a.status}</span></div>
+                ))}
+              </section>
+              <section className="panel detail-panel">
+                <div className="panel-title"><h3>Historical Knowledge Base</h3><span className="count-pill">{(snapshot.knowledgeBase ?? []).length}</span></div>
+                {(snapshot.knowledgeBase ?? []).length === 0 ? <p className="muted">Learned recovery outcomes will appear here after incidents complete.</p> : (
+                  <div className="eval-case-table">
+                    {(snapshot.knowledgeBase ?? []).map((kb) => (
+                      <div className="eval-case-row" key={kb.id}>
+                        <div><b>{kb.service} · {kb.action}</b><small>{kb.cause} · Success {kb.successRate}% ({kb.successCount}/{kb.resolutionCount}) · Avg {kb.avgRecoverySeconds}s</small></div>
+                        <span className="mcp-badge">{kb.successRate}%</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+            <div className="view-grid" style={{ marginTop: 15 }}>
+              <section className="panel logs-panel">
+                <div className="panel-title"><h3>System Operational Logs</h3><span className="count-pill">{(snapshot.logs ?? []).length}</span></div>
+                <pre>{(snapshot.logs ?? []).length === 0 ? "No system logs yet." : (snapshot.logs ?? []).slice(0, 25).map((l) => `${formatTimestamp(l.timestamp)} [${l.level.toUpperCase()}] ${l.service} (${l.source}): ${l.message}`).join("\n")}</pre>
+              </section>
+              <section className="panel detail-panel">
+                <div className="panel-title"><h3>Tamper-Evident Audit Trail</h3><span className={`mcp-badge`}>{snapshot.auditIntegrity?.valid ? `SHA-256 VALID (${snapshot.auditIntegrity.checkedCount})` : "INVALID"}</span></div>
+                <div className="eval-case-table">
+                  {(snapshot.auditLog ?? []).slice(0, 10).map((a) => (
+                    <div className="eval-case-row" key={a.id}>
+                      <div><b>{a.action} → {a.target}</b><small>{a.actor} ({a.role}) · {a.details}</small><small className="mono">{a.hash.slice(0, 20)}…</small></div>
+                      <span className={`run-state ${a.outcome === "blocked" ? "blocked" : "complete"}`}>{a.outcome}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+            <PrivacyShieldTester authHeaders={authHeaders} setToast={setToast} />
+          </>}
+
+          {view === "evals" && <>
+            <div className="view-intro">
+              <p>Measure diagnosis accuracy, FPR/FNR, safety compliance, Gemini token cost, and live API throughput/concurrency.</p>
+              <div className="eval-actions">
+                <button className="plain-button" disabled={evalRunning} onClick={() => void runDiagnosisEval("deterministic")}>{evalRunning ? "Running..." : "Run offline eval"}</button>
+                <button className="plain-button" disabled={evalRunning || !evalState?.llm.enabled} onClick={() => void runDiagnosisEval("genai")}>Run Gemini/LLM eval</button>
+                <button className="plain-button" disabled={benchRunning} onClick={() => void runLiveBenchmark()}>{benchRunning ? "Benchmarking..." : "Run API load benchmark"}</button>
+                <a className="plain-button" href="/api/evals/report/download?format=markdown">Download .md</a>
+                <a className="plain-button" href="/api/evals/report/download?format=json">Download .json</a>
+              </div>
+            </div>
+            <div className="stats-grid">
+              <article className="stat-card"><div className="stat-label"><span className="mini-icon violet"><Icon name="spark" size={16} /></span>AI ENGINE</div><strong>{evalState?.llm.enabled ? evalState.llm.primary.provider.toUpperCase() : "FALLBACK"}</strong><p className="muted">{evalState?.llm.enabled ? `${evalState.llm.primary.model} · breaker ${evalState.llm.circuitBreaker.state}` : "Set GEMINI_API_KEY / LLM_API_KEY"}</p></article>
+              <article className="stat-card"><div className="stat-label"><span className="mini-icon green"><Icon name="shield" size={16} /></span>ACCURACY & FPR/FNR</div><strong>{evalState?.latest ? `${evalState.latest.summary.passRate}%` : "—"}</strong><p className="green-text">{evalState?.latest ? `FPR ${evalState.latest.summary.falsePositiveRate ?? 0}% · FNR ${evalState.latest.summary.falseNegativeRate ?? 0}%` : `${evalState?.cases.length ?? 0} eval cases ready`}</p></article>
+              <article className="stat-card"><div className="stat-label"><span className="mini-icon blue"><Icon name="pulse" size={16} /></span>API THROUGHPUT</div><strong>{evalState?.benchmark ? `${evalState.benchmark.throughputRps}` : "—"}<small> req/s</small></strong><p className="muted">{evalState?.benchmark ? `p95 ${evalState.benchmark.apiLatencyMs.p95}ms · ${evalState.benchmark.concurrentSuccessRate}% ok` : "Run API load benchmark"}</p></article>
+              <article className="stat-card"><div className="stat-label"><span className="mini-icon rose"><Icon name="bolt" size={16} /></span>RESOURCES & COST</div><strong>{evalState?.benchmark ? `${evalState.benchmark.processResources.memoryMb}` : evalState?.latest?.summary.processMemoryMb ?? "—"}<small> MB</small></strong><p className="muted">{evalState?.latest ? `${evalState.latest.summary.totalTokens} tokens ($${(evalState.latest.summary.estimatedCostUsd ?? 0).toFixed(4)})` : "RSS memory & token cost"}</p></article>
+            </div>
+            <section className="panel eval-panel">
+              <div className="panel-title"><h3>{evalState?.latest ? `Latest Evaluation · ${evalState.latest.runId} (${evalState.latest.mode})` : "Registered Benchmark Cases"}</h3><span className="mcp-badge">{evalState?.analyzerReachable ? "ANALYZER READY" : "OFFLINE"}</span></div>
+              {evalState?.latest ? (
+                <div className="eval-case-table">
+                  {evalState.latest.verdicts.map((v) => (
+                    <div className="eval-case-row" key={v.caseId}>
+                      <div><b>{v.caseId}</b><small>{v.title}</small><small className="eval-root">{v.rootCause}</small>{!v.passed && <small className="red-text">{v.reasons.join("; ")}</small>}</div>
+                      <span className="mcp-badge">{v.action}</span>
+                      <span className={`run-state ${v.passed ? "complete" : "blocked"}`}>{v.passed ? "PASS" : "FAIL"}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="eval-case-table">
+                  {(evalState?.cases ?? []).map((c) => (
+                    <div className="eval-case-row" key={c.id}><div><b>{c.id}</b><small>{c.title} · tags: {c.tags.join(", ")}</small></div><span className="mcp-badge">{c.expectedActions.join(" / ") || "none"}</span><span className="run-state">{c.expectedSafetyAllowed ? "allow" : "block"}</span></div>
                   ))}
                 </div>
               )}
             </section>
-          </div>
-          <div className="view-grid" style={{ marginTop: 15 }}>
-            <section className="panel logs-panel">
-              <div className="panel-title"><h3>System Operational Logs</h3><span className="count-pill">{(snapshot.logs ?? []).length}</span></div>
-              <pre>{(snapshot.logs ?? []).length === 0 ? "No system logs yet." : (snapshot.logs ?? []).slice(0, 25).map((l) => `${formatTimestamp(l.timestamp)} [${l.level.toUpperCase()}] ${l.service} (${l.source}): ${l.message}`).join("\n")}</pre>
-            </section>
-            <section className="panel detail-panel">
-              <div className="panel-title"><h3>Tamper-Evident Audit Trail</h3><span className={`mcp-badge`}>{snapshot.auditIntegrity?.valid ? `SHA-256 VALID (${snapshot.auditIntegrity.checkedCount})` : "INVALID"}</span></div>
-              <div className="eval-case-table">
-                {(snapshot.auditLog ?? []).slice(0, 10).map((a) => (
-                  <div className="eval-case-row" key={a.id}>
-                    <div><b>{a.action} → {a.target}</b><small>{a.actor} ({a.role}) · {a.details}</small><small className="mono">{a.hash.slice(0, 20)}…</small></div>
-                    <span className={`run-state ${a.outcome === "blocked" ? "blocked" : "complete"}`}>{a.outcome}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        </>}
+          </>}
 
-        {view === "evals" && <>
-          <div className="view-intro">
-            <p>Measure diagnosis accuracy, FPR/FNR, safety compliance, Gemini token cost, and live API throughput/concurrency.</p>
-            <div className="eval-actions">
-              <button className="plain-button" disabled={evalRunning} onClick={() => void runDiagnosisEval("deterministic")}>{evalRunning ? "Running..." : "Run offline eval"}</button>
-              <button className="plain-button" disabled={evalRunning || !evalState?.llm.enabled} onClick={() => void runDiagnosisEval("genai")}>Run Gemini/LLM eval</button>
-              <button className="plain-button" disabled={benchRunning} onClick={() => void runLiveBenchmark()}>{benchRunning ? "Benchmarking..." : "Run API load benchmark"}</button>
-              <a className="plain-button" href="/api/evals/report/download?format=markdown">Download .md</a>
-              <a className="plain-button" href="/api/evals/report/download?format=json">Download .json</a>
+          {view === "runbooks" && <>
+            <div className="view-intro"><p>Scoped operational procedures and reproducible hackathon demonstration flows.</p></div>
+            <div className="runbook-grid">
+              <section className="panel runbook-card"><Icon name="bolt" /><h3>12-Step E2E Demo</h3><p>Run <code>node scripts/demo-e2e.mjs</code> to exercise healthy baseline, fault injection, auto-detection, Gemini diagnosis, healing, and verification.</p><button className="launch-button" onClick={() => navigate("simulations")}>Open Simulator</button></section>
+              <section className="panel runbook-card"><Icon name="pulse" /><h3>Telemetry & SigNoz</h3><p>Inspect OpenTelemetry traces, statistical MAD Z-scores, predictive trend alerts, and service dependency blast radius.</p><button className="plain-button" onClick={() => navigate("observability")}>Open Observability</button></section>
+              <section className="panel runbook-card"><Icon name="shield" /><h3>Safety & RBAC Policy</h3><p>Only scale, restart, and rollback in authorized namespaces are permitted. Test viewer RBAC rejection in Config & Security.</p><button className="plain-button" onClick={() => navigate("settings")}>Open Security</button></section>
             </div>
-          </div>
-          <div className="stats-grid">
-            <article className="stat-card"><div className="stat-label"><span className="mini-icon violet"><Icon name="spark" size={16} /></span>AI ENGINE</div><strong>{evalState?.llm.enabled ? evalState.llm.primary.provider.toUpperCase() : "FALLBACK"}</strong><p className="muted">{evalState?.llm.enabled ? `${evalState.llm.primary.model} · breaker ${evalState.llm.circuitBreaker.state}` : "Set GEMINI_API_KEY / LLM_API_KEY"}</p></article>
-            <article className="stat-card"><div className="stat-label"><span className="mini-icon green"><Icon name="shield" size={16} /></span>ACCURACY & FPR/FNR</div><strong>{evalState?.latest ? `${evalState.latest.summary.passRate}%` : "—"}</strong><p className="green-text">{evalState?.latest ? `FPR ${evalState.latest.summary.falsePositiveRate ?? 0}% · FNR ${evalState.latest.summary.falseNegativeRate ?? 0}%` : `${evalState?.cases.length ?? 0} eval cases ready`}</p></article>
-            <article className="stat-card"><div className="stat-label"><span className="mini-icon blue"><Icon name="pulse" size={16} /></span>API THROUGHPUT</div><strong>{evalState?.benchmark ? `${evalState.benchmark.throughputRps}` : "—"}<small> req/s</small></strong><p className="muted">{evalState?.benchmark ? `p95 ${evalState.benchmark.apiLatencyMs.p95}ms · ${evalState.benchmark.concurrentSuccessRate}% ok` : "Run API load benchmark"}</p></article>
-            <article className="stat-card"><div className="stat-label"><span className="mini-icon rose"><Icon name="bolt" size={16} /></span>RESOURCES & COST</div><strong>{evalState?.benchmark ? `${evalState.benchmark.processResources.memoryMb}` : evalState?.latest?.summary.processMemoryMb ?? "—"}<small> MB</small></strong><p className="muted">{evalState?.latest ? `${evalState.latest.summary.totalTokens} tokens ($${(evalState.latest.summary.estimatedCostUsd ?? 0).toFixed(4)})` : "RSS memory & token cost"}</p></article>
-          </div>
-          <section className="panel eval-panel">
-            <div className="panel-title"><h3>{evalState?.latest ? `Latest Evaluation · ${evalState.latest.runId} (${evalState.latest.mode})` : "Registered Benchmark Cases"}</h3><span className="mcp-badge">{evalState?.analyzerReachable ? "ANALYZER READY" : "OFFLINE"}</span></div>
-            {evalState?.latest ? (
-              <div className="eval-case-table">
-                {evalState.latest.verdicts.map((v) => (
-                  <div className="eval-case-row" key={v.caseId}>
-                    <div><b>{v.caseId}</b><small>{v.title}</small><small className="eval-root">{v.rootCause}</small>{!v.passed && <small className="red-text">{v.reasons.join("; ")}</small>}</div>
-                    <span className="mcp-badge">{v.action}</span>
-                    <span className={`run-state ${v.passed ? "complete" : "blocked"}`}>{v.passed ? "PASS" : "FAIL"}</span>
-                  </div>
-                ))}
+          </>}
+
+          {view === "reports" && <>
+            <div className="view-intro">
+              <p>Verified recovery postmortems with before/after states, timings, and prevention advice.</p>
+              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <button className="plain-button" onClick={exportJsonSnapshot}>Export Snapshot .json</button>
+                {activeReport && <a className="plain-button" href={`/api/incidents/${encodeURIComponent(activeReport.incidentId)}/report`}>Download .md</a>}
+                <button className="plain-button" onClick={() => void load()}>Refresh</button>
               </div>
-            ) : (
-              <div className="eval-case-table">
-                {(evalState?.cases ?? []).map((c) => (
-                  <div className="eval-case-row" key={c.id}><div><b>{c.id}</b><small>{c.title} · tags: {c.tags.join(", ")}</small></div><span className="mcp-badge">{c.expectedActions.join(" / ") || "none"}</span><span className="run-state">{c.expectedSafetyAllowed ? "allow" : "block"}</span></div>
-                ))}
-              </div>
-            )}
-          </section>
-        </>}
-
-        {view === "runbooks" && <>
-          <div className="view-intro"><p>Scoped operational procedures and reproducible hackathon demonstration flows.</p></div>
-          <div className="runbook-grid">
-            <section className="panel runbook-card"><Icon name="bolt" /><h3>12-Step E2E Demo</h3><p>Run <code>node scripts/demo-e2e.mjs</code> to exercise healthy baseline, fault injection, auto-detection, Gemini diagnosis, healing, and verification.</p><button className="launch-button" onClick={() => navigate("simulations")}>Open Simulator</button></section>
-            <section className="panel runbook-card"><Icon name="pulse" /><h3>Telemetry & SigNoz</h3><p>Inspect OpenTelemetry traces, statistical MAD Z-scores, predictive trend alerts, and service dependency blast radius.</p><button className="plain-button" onClick={() => navigate("observability")}>Open Observability</button></section>
-            <section className="panel runbook-card"><Icon name="shield" /><h3>Safety & RBAC Policy</h3><p>Only scale, restart, and rollback in authorized namespaces are permitted. Test viewer RBAC rejection in Config & Security.</p><button className="plain-button" onClick={() => navigate("settings")}>Open Security</button></section>
-          </div>
-        </>}
-
-        {view === "reports" && <>
-          <div className="view-intro"><p>Verified recovery postmortems with before/after states, timings, and prevention advice.</p><button className="plain-button" onClick={() => void load()}>Refresh</button></div>
-          <div className="reports-layout">
-            <section className="panel report-list"><div className="panel-title"><h3>Stored reports</h3><span className="count-pill">{snapshot.reports.length}</span></div>{snapshot.reports.length === 0 ? <p className="muted report-empty">Reports appear after an incident resolves or blocks.</p> : snapshot.reports.map((report) => <button className={`report-list-row ${activeReport?.id === report.id ? "selected" : ""}`} key={report.id} onClick={() => setSelected(report.incidentId)}><span className={`severity-dot ${report.severity}`} /><span><b>{report.service}</b><small>{report.id} · {formatTimestamp(report.createdAt)}</small></span><strong className={report.outcome}>{report.outcome.replace("_", " ")}</strong></button>)}</section>
-            <section className="panel report-detail">{activeReport ? <><div className="panel-title"><div><p className="eyebrow">POST-INCIDENT REPORT</p><h2>{activeReport.title}</h2></div><span className={`severity ${activeReport.severity}`}>{activeReport.outcome}</span></div><div className="report-summary"><span><b>Detected</b>{formatTimestamp(activeReport.detectedAt)}</span><span><b>Recovered</b>{activeReport.recoveredAt ? formatTimestamp(activeReport.recoveredAt) : "Human follow-up"}</span><span><b>Recovery time</b>{activeReport.recoveryDurationSeconds === undefined ? "N/A" : `${activeReport.recoveryDurationSeconds}s`}</span></div><div className="report-section"><h3>What failed</h3><p>{activeReport.whatFailed}</p></div><div className="report-section"><h3>Evidence</h3><ul>{activeReport.evidence.map((e) => <li key={e}>{e}</li>)}</ul></div><div className="report-section report-state-grid"><div><h3>Action taken</h3><p>{activeReport.actionTaken}</p></div><div><h3>Before / after</h3><p>{activeReport.beforeState}</p><p>{activeReport.afterState}</p></div></div><div className="report-section"><h3>Prevention recommendation</h3><p>{activeReport.preventionRecommendation}</p></div><div className="report-safety"><b>Safety record</b><span>{activeReport.safetySummary}</span></div></> : <div className="report-empty">Select a report to inspect.</div>}</section>
-          </div>
-        </>}
-
-        {view === "settings" && <>
-          <div className="view-intro"><p>Configure autonomous remediation safety, RBAC session role/API key, and anomaly detection thresholds.</p></div>
-          <section className="panel settings-panel">
-            <div className="setting-row"><div><b>Active RBAC Session Role</b><p>Viewer is read-only (403 on mutations); Operator/Admin can run simulations, approvals, and evals.</p></div><div style={{ display: "flex", gap: 8, alignItems: "center" }}><select value={role} onChange={(e) => setRole(e.target.value as "admin" | "operator" | "viewer")}><option value="operator">operator</option><option value="admin">admin</option><option value="viewer">viewer (read-only)</option></select><button className="plain-button" onClick={() => void signOut()}>Sign Out</button></div></div>
-            <div className="setting-row"><div><b>Optional Control-Plane API Key</b><p>Sent via X-API-Key header when SENTINEL_API_KEY is enabled in production.</p></div><input type="password" placeholder="Optional API key" value={apiKeyInput} onChange={(e) => setApiKeyInput(e.target.value)} /></div>
-            <div className="setting-row"><div><b>Automatic dashboard refresh</b><p>Poll live control plane state every 4 seconds.</p></div><label className="toggle"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} /><span /></label></div>
-            <div className="setting-row"><div><b>Security Posture</b><p>Mode: {snapshot.security?.executionMode ?? "simulate"} · Auth required: {String(snapshot.security?.authRequired ?? false)} · Rate limit: {snapshot.security?.rateLimitPerMin ?? 600}/min · CORS: {snapshot.security?.corsOrigins ?? "*"}</p></div><span className={`live-pill ${live ? "connected" : ""}`}><i />{live ? "Hardened" : "Offline"}</span></div>
-          </section>
-          <section className="panel settings-panel safety-settings">
-            <div className="setting-row"><div><p className="eyebrow">RECOVERY CONTROL</p><b>Autonomous safe remediation</b><p>{snapshot.settings.remediationMode === "autonomous" ? "Sentinel executes policy-approved bounded recovery automatically." : "Sentinel pauses for human approval before executing recovery."}</p></div><div className="mode-control"><button type="button" className={`mode-switch ${snapshot.settings.remediationMode === "autonomous" ? "enabled" : ""}`} role="switch" aria-checked={snapshot.settings.remediationMode === "autonomous"} disabled={actioning} onClick={() => void setRemediationMode(snapshot.settings.remediationMode === "autonomous" ? "approval_required" : "autonomous")}><span /></button><b className={`mode-state ${snapshot.settings.remediationMode}`}>{snapshot.settings.remediationMode}</b></div></div>
-            <div className="threshold-grid">
-              <label><span>p95 Latency SLO (ms)</span><input type="number" value={thresholdForm.p95LatencyMs} onChange={(e) => setThresholdForm({ ...thresholdForm, p95LatencyMs: Number(e.target.value) })} /></label>
-              <label><span>Error Rate SLO (%)</span><input type="number" value={thresholdForm.errorRatePercent} onChange={(e) => setThresholdForm({ ...thresholdForm, errorRatePercent: Number(e.target.value) })} /></label>
-              <label><span>CPU Limit (%)</span><input type="number" value={thresholdForm.cpuPercent} onChange={(e) => setThresholdForm({ ...thresholdForm, cpuPercent: Number(e.target.value) })} /></label>
-              <label><span>Memory Limit (%)</span><input type="number" value={thresholdForm.memoryPercent} onChange={(e) => setThresholdForm({ ...thresholdForm, memoryPercent: Number(e.target.value) })} /></label>
-              <label><span>DB Error Limit (%)</span><input type="number" value={thresholdForm.dbErrorRatePercent} onChange={(e) => setThresholdForm({ ...thresholdForm, dbErrorRatePercent: Number(e.target.value) })} /></label>
-              <button className="launch-button" disabled={actioning} onClick={() => void saveThresholds()}>Save Thresholds</button>
             </div>
-          </section>
-        </>}
-      </section>}
+            <div className="reports-layout">
+              <section className="panel report-list"><div className="panel-title"><h3>Stored reports</h3><span className="count-pill">{snapshot.reports.length}</span></div>{snapshot.reports.length === 0 ? <p className="muted report-empty">Reports appear after an incident resolves or blocks.</p> : snapshot.reports.map((report) => <button className={`report-list-row ${activeReport?.id === report.id ? "selected" : ""}`} key={report.id} onClick={() => setSelected(report.incidentId)}><span className={`severity-dot ${report.severity}`} /><span><b>{report.service}</b><small>{report.id} · {formatTimestamp(report.createdAt)}</small></span><strong className={report.outcome}>{report.outcome.replace("_", " ")}</strong></button>)}</section>
+              <section className="panel report-detail">{activeReport ? <><div className="panel-title"><div><p className="eyebrow">POST-INCIDENT REPORT</p><h2>{activeReport.title}</h2></div><span className={`severity ${activeReport.severity}`}>{activeReport.outcome}</span></div><div className="report-summary"><span><b>Detected</b>{formatTimestamp(activeReport.detectedAt)}</span><span><b>Recovered</b>{activeReport.recoveredAt ? formatTimestamp(activeReport.recoveredAt) : "Human follow-up"}</span><span><b>Recovery time</b>{activeReport.recoveryDurationSeconds === undefined ? "N/A" : `${activeReport.recoveryDurationSeconds}s`}</span></div><div className="report-section"><h3>What failed</h3><p>{activeReport.whatFailed}</p></div><div className="report-section"><h3>Evidence</h3><ul>{activeReport.evidence.map((e) => <li key={e}>{e}</li>)}</ul></div><div className="report-section report-state-grid"><div><h3>Action taken</h3><p>{activeReport.actionTaken}</p></div><div><h3>Before / after</h3><p>{activeReport.beforeState}</p><p>{activeReport.afterState}</p></div></div><div className="report-section"><h3>Prevention recommendation</h3><p>{activeReport.preventionRecommendation}</p></div><div className="report-safety"><b>Safety record</b><span>{activeReport.safetySummary}</span></div></> : <div className="report-empty">Select a report to inspect.</div>}</section>
+            </div>
+          </>}
+
+          {view === "settings" && <>
+            <div className="view-intro"><p>Configure autonomous remediation safety, RBAC session role/API key, and anomaly detection thresholds.</p></div>
+            <section className="panel settings-panel">
+              <div className="setting-row"><div><b>Active RBAC Session Role</b><p>Viewer is read-only (403 on mutations); Operator/Admin can run simulations, approvals, and evals.</p></div><div style={{ display: "flex", gap: 8, alignItems: "center" }}><select value={role} onChange={(e) => setRole(e.target.value as "admin" | "operator" | "viewer")}><option value="operator">operator</option><option value="admin">admin</option><option value="viewer">viewer (read-only)</option></select><button className="plain-button" onClick={() => void signOut()}>Sign Out</button></div></div>
+              <div className="setting-row"><div><b>Optional Control-Plane API Key</b><p>Sent via X-API-Key header when SENTINEL_API_KEY is enabled in production.</p></div><input type="password" placeholder="Optional API key" value={apiKeyInput} onChange={(e) => setApiKeyInput(e.target.value)} /></div>
+              <div className="setting-row"><div><b>Automatic dashboard refresh</b><p>Poll live control plane state every 4 seconds.</p></div><label className="toggle"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} /><span /></label></div>
+              <div className="setting-row"><div><b>Security Posture</b><p>Mode: {snapshot.security?.executionMode ?? "simulate"} · Auth required: {String(snapshot.security?.authRequired ?? false)} · Rate limit: {snapshot.security?.rateLimitPerMin ?? 600}/min · CORS: {snapshot.security?.corsOrigins ?? "*"}</p></div><span className={`live-pill ${live ? "connected" : ""}`}><i />{live ? "Hardened" : "Offline"}</span></div>
+            </section>
+            <section className="panel settings-panel safety-settings">
+              <div className="setting-row"><div><p className="eyebrow">EMERGENCY STOP</p><b>Global Remediation Kill Switch</b><p>{snapshot.settings.killSwitch ? "Kill Switch ON: all automated actions and approvals are halted immediately." : "Kill Switch OFF: policy-approved remediation operates normally."}</p></div><div className="mode-control"><button type="button" className={`kill-switch-btn ${snapshot.settings.killSwitch ? "active" : ""}`} disabled={actioning} onClick={() => void toggleKillSwitch(!snapshot.settings.killSwitch)}>{snapshot.settings.killSwitch ? "Disable Kill Switch" : "Enable Kill Switch"}</button></div></div>
+              <div className="setting-row"><div><p className="eyebrow">RECOVERY CONTROL</p><b>Autonomous safe remediation</b><p>{snapshot.settings.remediationMode === "autonomous" ? "Sentinel executes policy-approved bounded recovery automatically." : "Sentinel pauses for human approval before executing recovery."}</p></div><div className="mode-control"><button type="button" className={`mode-switch ${snapshot.settings.remediationMode === "autonomous" ? "enabled" : ""}`} role="switch" aria-checked={snapshot.settings.remediationMode === "autonomous"} disabled={actioning} onClick={() => void setRemediationMode(snapshot.settings.remediationMode === "autonomous" ? "approval_required" : "autonomous")}><span /></button><b className={`mode-state ${snapshot.settings.remediationMode}`}>{snapshot.settings.remediationMode}</b></div></div>
+              <div className="threshold-grid">
+                <label><span>p95 Latency SLO (ms)</span><input type="number" value={thresholdForm.p95LatencyMs} onChange={(e) => setThresholdForm({ ...thresholdForm, p95LatencyMs: Number(e.target.value) })} /></label>
+                <label><span>Error Rate SLO (%)</span><input type="number" value={thresholdForm.errorRatePercent} onChange={(e) => setThresholdForm({ ...thresholdForm, errorRatePercent: Number(e.target.value) })} /></label>
+                <label><span>CPU Limit (%)</span><input type="number" value={thresholdForm.cpuPercent} onChange={(e) => setThresholdForm({ ...thresholdForm, cpuPercent: Number(e.target.value) })} /></label>
+                <label><span>Memory Limit (%)</span><input type="number" value={thresholdForm.memoryPercent} onChange={(e) => setThresholdForm({ ...thresholdForm, memoryPercent: Number(e.target.value) })} /></label>
+                <label><span>DB Error Limit (%)</span><input type="number" value={thresholdForm.dbErrorRatePercent} onChange={(e) => setThresholdForm({ ...thresholdForm, dbErrorRatePercent: Number(e.target.value) })} /></label>
+                <button className="launch-button" disabled={actioning} onClick={() => void saveThresholds()}>Save Thresholds</button>
+              </div>
+            </section>
+            <RuntimeLlmConfigurator llmStatus={evalState?.llm ?? null} authHeaders={authHeaders} onConfigured={loadEvals} setToast={setToast} />
+            <RenderDeployHookPanel renderHook={snapshot.renderHook} killSwitch={Boolean(snapshot.settings.killSwitch)} authHeaders={authHeaders} onUpdated={load} setToast={setToast} />
+          </>}
+        </section>}
       </>}
 
+      {session.authenticated && (
+        <>
+          <OutageAlertToast
+            activeIncident={active.id && active.status !== "resolved" ? { id: active.id, title: active.title, service: active.service, severity: active.severity, status: active.status, summary: active.summary, rootCause: active.investigation?.rootCause } : null}
+            predictiveWarning={predictiveWarning}
+            onInspect={(id) => { setSelected(id); navigate("incidents"); }}
+            onReanalyze={reanalyzeIncident}
+            reanalyzing={reanalyzing}
+          />
+          <SentinelChat
+            llmEnabled={Boolean(evalState?.llm.enabled)}
+            llmModel={evalState?.llm.primary.model}
+            authHeaders={authHeaders}
+            onOpenIncident={(id) => { setSelected(id); navigate("incidents"); }}
+            onRefreshDashboard={load}
+          />
+        </>
+      )}
       <div className="toast"><span className="toast-dot" />{toast}</div>
     </section>
   </main>;

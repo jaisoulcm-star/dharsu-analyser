@@ -11,8 +11,10 @@ import type {
   KubernetesOverview,
   OperationMetric,
   PostIncidentReport,
+  ProbeTarget,
   PrometheusAlertRecord,
   RemediationMode,
+  RenderHookStatus,
   SentinelSettings,
   ServiceHealth,
   Severity,
@@ -22,6 +24,7 @@ import type {
   TelemetryPoint,
   TimelineEvent
 } from "./types.js";
+import { cleanLogLines, maskSecretUrl, sanitizeText } from "./security.js";
 
 type TelemetrySample = {
   at: number;
@@ -70,10 +73,12 @@ type StoreCallbacks = {
 
 const defaultSettings = (): SentinelSettings => ({
   remediationMode: "autonomous",
+  killSwitch: false,
   allowedActions: ["scale", "restart", "rollback"],
   allowedNamespaces: (process.env.SENTINEL_ALLOWED_NAMESPACES ?? "demo,staging").split(",").map((value) => value.trim()).filter(Boolean),
   verificationRequired: true,
   escalationOnFailure: true,
+  analyzerUrl: process.env.ANALYZER_URL,
   updatedAt: now()
 });
 
@@ -127,6 +132,9 @@ export class IncidentStore {
   private readonly serviceLogs = new Map<string, string[]>();
   private readonly knowledgeBase = new Map<string, KnowledgeEntry>();
   private readonly prometheusAlerts: PrometheusAlertRecord[] = [];
+  private readonly probeTargets = new Map<string, ProbeTarget>();
+  private runtimeRenderHookUrl: string | undefined = undefined;
+  private renderHookLastTest: Partial<RenderHookStatus> = {};
   private readonly deploys: Array<{ service: string; version: string; timestamp: string }> = [
     { service: "ride-gateway", version: "v3.2.0", timestamp: now() },
     { service: "driver-service", version: "v3.1.4", timestamp: now() },
@@ -185,16 +193,18 @@ export class IncidentStore {
   }
 
   appendLog(entry: { level: SystemLogEntry["level"]; service: string; source: string; message: string }): void {
+    const safeMessage = cleanLogLines([entry.message]).lines[0] ?? entry.message;
     const record: SystemLogEntry = {
       id: `LOG-${randomUUID().slice(0, 8).toUpperCase()}`,
       timestamp: now(),
-      ...entry
+      ...entry,
+      message: safeMessage
     };
     this.logs.unshift(record);
     if (this.logs.length > 250) this.logs.length = 250;
 
     const svcLogs = this.serviceLogs.get(entry.service) ?? [];
-    svcLogs.unshift(`${record.timestamp} [${entry.level.toUpperCase()}] ${entry.message}`);
+    svcLogs.unshift(`${record.timestamp} [${entry.level.toUpperCase()}] ${safeMessage}`);
     if (svcLogs.length > 30) svcLogs.length = 30;
     this.serviceLogs.set(entry.service, svcLogs);
   }
@@ -551,7 +561,7 @@ export class IncidentStore {
         p95 >= this.thresholds.p95LatencyMs * 0.7 ||
         cpuPercent >= this.thresholds.cpuPercent * 0.8 ||
         memoryPercent >= this.thresholds.memoryPercent * 0.85 ||
-        anomalies.some((a) => a.detectionType === "statistical-anomaly"));
+        anomalies.some((a) => a.detectionType === "statistical-anomaly" || a.detectionType === "predictive-ai"));
 
     const health: ServiceHealth["health"] = isCritical ? "critical" : isDegraded ? "degraded" : "healthy";
     return {
@@ -686,6 +696,97 @@ export class IncidentStore {
     return this.settings;
   }
 
+  setKillSwitch(killSwitch: boolean): SentinelSettings {
+    this.settings = { ...this.settings, killSwitch, updatedAt: now() };
+    this.callbacks.onSettings?.(this.settings);
+    return this.settings;
+  }
+
+  setAnalyzerUrl(analyzerUrl: string | undefined): SentinelSettings {
+    this.settings = { ...this.settings, analyzerUrl, updatedAt: now() };
+    this.callbacks.onSettings?.(this.settings);
+    return this.settings;
+  }
+
+  listRawProbeTargets(): ProbeTarget[] {
+    return [...this.probeTargets.values()];
+  }
+
+  listProbeTargets(): ProbeTarget[] {
+    return [...this.probeTargets.values()].map((t) => ({ ...t, url: maskSecretUrl(t.url) }));
+  }
+
+  getRawRenderHookUrl(): { url: string | null; source: "env" | "runtime" | "none" } {
+    if (typeof this.runtimeRenderHookUrl === "string" && this.runtimeRenderHookUrl.trim()) {
+      return { url: this.runtimeRenderHookUrl.trim(), source: "runtime" };
+    }
+    const envUrl = (process.env.SENTINEL_RENDER_DEPLOY_HOOK_URL ?? process.env.RENDER_DEPLOY_HOOK_URL ?? "").trim();
+    if (envUrl) return { url: envUrl, source: "env" };
+    return { url: null, source: "none" };
+  }
+
+  setRuntimeRenderHookUrl(url: string | null): RenderHookStatus {
+    this.runtimeRenderHookUrl = url && url.trim() ? url.trim() : undefined;
+    this.renderHookLastTest = {};
+    return this.getRenderHookStatus();
+  }
+
+  recordRenderHookResult(result: Partial<RenderHookStatus>): RenderHookStatus {
+    this.renderHookLastTest = {
+      lastTestAt: result.lastTestAt ?? now(),
+      lastStatus: result.lastStatus,
+      lastOutcome: result.lastOutcome,
+      lastMessage: result.lastMessage ? sanitizeText(maskSecretUrl(result.lastMessage)) : undefined
+    };
+    return this.getRenderHookStatus();
+  }
+
+  getRenderHookStatus(): RenderHookStatus {
+    const resolved = this.getRawRenderHookUrl();
+    let serviceId: string | null = null;
+    if (resolved.url) {
+      try {
+        const parsed = new URL(resolved.url);
+        const match = parsed.pathname.match(/\/deploy\/(srv-[A-Za-z0-9_-]+)/);
+        serviceId = match?.[1] ?? null;
+      } catch {
+        serviceId = null;
+      }
+    }
+    return {
+      configured: Boolean(resolved.url),
+      serviceId,
+      maskedUrl: resolved.url ? maskSecretUrl(resolved.url) : null,
+      source: resolved.source,
+      ...this.renderHookLastTest
+    };
+  }
+
+  addProbeTarget(input: { name: string; url: string; namespace: string }): ProbeTarget {
+    const existing = [...this.probeTargets.values()].find((t) => t.name === input.name || t.url === input.url);
+    const target: ProbeTarget = existing
+      ? { ...existing, url: input.url, namespace: input.namespace, enabled: true }
+      : { id: `PRB-${randomUUID().slice(0, 8).toUpperCase()}`, name: input.name, url: input.url, namespace: input.namespace, enabled: true };
+    this.probeTargets.set(target.id, target);
+    return target;
+  }
+
+  updateProbeTargetStatus(id: string, update: { status: number; latencyMs: number; error: string | null }): void {
+    const existing = this.probeTargets.get(id);
+    if (!existing) return;
+    this.probeTargets.set(id, {
+      ...existing,
+      lastCheckedAt: now(),
+      lastStatus: update.status,
+      lastLatencyMs: update.latencyMs,
+      lastError: update.error
+    });
+  }
+
+  removeProbeTarget(id: string): boolean {
+    return this.probeTargets.delete(id);
+  }
+
   listReports(): PostIncidentReport[] {
     return [...this.reportHistory.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
@@ -758,6 +859,8 @@ export class IncidentStore {
         edges: DEFAULT_DEPENDENCY_EDGES
       },
       thresholds: this.getThresholds(),
+      probeTargets: this.listProbeTargets(),
+      renderHook: this.getRenderHookStatus(),
       kubernetes: this.k8sOverview,
       security: extras.security,
       metricsSummary: {

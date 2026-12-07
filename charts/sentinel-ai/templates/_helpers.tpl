@@ -33,3 +33,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- define "sentinel-ai.externalRedisSecretName" -}}
 {{- default (printf "%s-runtime" (include "sentinel-ai.fullname" .)) .Values.externalRedis.existingSecret -}}
 {{- end }}
+
+{{- define "sentinel-ai.renderSecretName" -}}
+{{- default (printf "%s-runtime" (include "sentinel-ai.fullname" .)) .Values.integrations.render.existingSecret -}}
+{{- end }}

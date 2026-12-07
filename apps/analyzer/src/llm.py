@@ -24,8 +24,17 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+ALLOWED_LLM_HTTPS_HOSTS: set[str] = {
+    "generativelanguage.googleapis.com",
+    "api.prod.adaptionlabs.ai",
+    "api.openai.com",
+    "api.groq.com",
+    "openrouter.ai",
+}
 
 FAILURE_THRESHOLD = 3
 BREAKER_OPEN_SECONDS = 300.0
@@ -204,6 +213,60 @@ class PrimaryCircuitBreaker:
 
 _SHARED_BREAKER = PrimaryCircuitBreaker()
 _NO_TEMPERATURE_MODELS: set[str] = set()
+_RUNTIME_LLM_OVERRIDE: dict[str, str] | None = None
+
+
+def validate_llm_base_url(url: str) -> str:
+    """Enforce HTTPS + explicit host allowlist on runtime-supplied LLM base URLs (SSRF defense)."""
+    clean = url.strip().rstrip("/")
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    extra = {h.strip().lower() for h in os.getenv("SENTINEL_ALLOWED_LLM_HOSTS", "").split(",") if h.strip()}
+    allowed = ALLOWED_LLM_HTTPS_HOSTS | extra
+    if parsed.scheme != "https" or host not in allowed:
+        raise ValueError(f"Disallowed LLM baseUrl host '{host}' or non-HTTPS scheme")
+    return clean
+
+
+def set_runtime_llm_override(
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+) -> dict[str, object]:
+    """Update runtime LLM settings in process memory (validated HTTPS host allowlist)."""
+    global _RUNTIME_LLM_OVERRIDE
+    current = dict(_RUNTIME_LLM_OVERRIDE or {})
+    if base_url is not None and base_url.strip():
+        current["base_url"] = validate_llm_base_url(base_url)
+    elif base_url is not None and not base_url.strip():
+        current.pop("base_url", None)
+
+    if model is not None and model.strip():
+        current["model"] = model.strip()
+    if provider is not None and provider.strip():
+        current["provider"] = provider.strip().lower()
+    if api_key is not None and api_key.strip():
+        clean_key = api_key.strip()
+        if len(clean_key) < 8:
+            raise ValueError("API key must be at least 8 characters")
+        current["api_key"] = clean_key
+    elif not current.get("api_key") and not (os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        raise ValueError("API key is required when no active key is configured")
+
+    _RUNTIME_LLM_OVERRIDE = current
+    _SHARED_BREAKER.reset()
+    return SentinelLLMClient().status()
+
+
+def clear_runtime_llm_override() -> None:
+    """Clear in-memory runtime LLM override (primarily for tests)."""
+    global _RUNTIME_LLM_OVERRIDE
+    _RUNTIME_LLM_OVERRIDE = None
+    _SHARED_BREAKER.reset()
 
 
 def _is_fallback_eligible(error: Exception) -> bool:
@@ -217,12 +280,13 @@ def _is_fallback_eligible(error: Exception) -> bool:
 
 
 def load_llm_configs_from_env() -> tuple[LLMProviderConfig, LLMProviderConfig | None]:
-    raw_provider = os.getenv("LLM_PROVIDER", "auto").strip().lower()
-    base_url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
+    override = _RUNTIME_LLM_OVERRIDE or {}
+    raw_provider = str(override.get("provider") or os.getenv("LLM_PROVIDER", "auto")).strip().lower()
+    base_url = str(override.get("base_url") or os.getenv("LLM_BASE_URL", "")).strip().rstrip("/")
     gemini_key = (os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")).strip()
-    api_key = (os.getenv("LLM_API_KEY", "") or gemini_key).strip()
+    api_key = str(override.get("api_key") or os.getenv("LLM_API_KEY", "") or gemini_key).strip()
     ollama_url = os.getenv("OLLAMA_BASE_URL", "").strip().rstrip("/")
-    model = (os.getenv("LLM_MODEL", "") or os.getenv("GEMINI_MODEL", "")).strip()
+    model = str(override.get("model") or os.getenv("LLM_MODEL", "") or os.getenv("GEMINI_MODEL", "")).strip()
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.0"))
     max_tokens = int(os.getenv("LLM_MAX_TOKENS", "1200"))
     timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))

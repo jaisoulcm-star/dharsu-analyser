@@ -143,11 +143,24 @@ export interface DiagnosisCandidate {
   evidence: string[];
 }
 
+export interface EvidenceRecord {
+  id: string;
+  kind: string;
+  source: string;
+  query: string;
+  result: string;
+  ts: string;
+}
+
 export interface DiagnosisDetails {
   incidentSummary?: string;
   probableRootCause?: string;
   rootCause: string;
   supportingEvidence?: string[];
+  evidence?: EvidenceRecord[];
+  evidenceIds?: string[];
+  unsupportedClaims?: string[];
+  critique?: string | null;
   confidence: number;
   confidenceLevel?: string;
   affectedServices?: string[];
@@ -185,6 +198,9 @@ export interface Investigation {
   rootCause: string;
   confidence: number;
   evidence: string[];
+  evidenceItems?: Array<{ id: string; kind: string; source: string; query: string; observed: string }>;
+  critiqueNote?: string;
+  sanitization?: { redactedCount: number; blockedCount: number; suspiciousMarker?: boolean; blockedSamples?: string[] };
   telemetry: {
     errorRate: number;
     p95LatencyMs: number;
@@ -260,9 +276,12 @@ export interface DashboardSnapshot {
     edges: DependencyEdge[];
   };
   thresholds: DetectionThresholds;
+  probeTargets?: ProbeTarget[];
+  renderHook?: RenderHookStatus;
   kubernetes?: KubernetesOverview;
   security: {
     authRequired: boolean;
+    killSwitch?: boolean;
     executionMode: string;
     allowedNamespaces: string[];
     rateLimitPerMin: number;
@@ -286,11 +305,36 @@ export interface DashboardSnapshot {
 
 export interface SentinelSettings {
   remediationMode: RemediationMode;
+  killSwitch?: boolean;
   allowedActions: Array<"scale" | "restart" | "rollback">;
   allowedNamespaces: string[];
   verificationRequired: boolean;
   escalationOnFailure: boolean;
+  analyzerUrl?: string;
   updatedAt: string;
+}
+
+export interface ProbeTarget {
+  id: string;
+  name: string;
+  url: string;
+  namespace: string;
+  enabled: boolean;
+  lastCheckedAt?: string;
+  lastStatus?: number;
+  lastLatencyMs?: number;
+  lastError?: string | null;
+}
+
+export interface RenderHookStatus {
+  configured: boolean;
+  serviceId: string | null;
+  maskedUrl: string | null;
+  source: "env" | "runtime" | "none";
+  lastTestAt?: string;
+  lastStatus?: number;
+  lastOutcome?: "triggered" | "dry_run" | "failed" | "blocked";
+  lastMessage?: string;
 }
 
 export interface PostIncidentReport {

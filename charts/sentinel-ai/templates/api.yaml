@@ -46,6 +46,10 @@ spec:
             - { name: EXECUTION_MODE, value: {{ .Values.analyzer.executionMode | quote }} }
             - { name: KUBECTL_ENABLED, value: {{ .Values.analyzer.kubectlEnabled | quote }} }
             - { name: SENTINEL_K8S_POLL_MS, value: {{ .Values.api.k8sPollMs | default "6000" | quote }} }
+            - { name: SENTINEL_HTTP_PROBE_TIMEOUT_MS, value: {{ .Values.api.probeTimeoutMs | default "10000" | quote }} }
+            {{- if .Values.api.probeTargets }}
+            - { name: SENTINEL_PROBE_TARGETS, value: {{ .Values.api.probeTargets | quote }} }
+            {{- end }}
             - { name: SENTINEL_PG_CONNECT_RETRIES, value: "12" }
             {{- if .Values.externalRedis.enabled }}
             - name: REDIS_URL
@@ -91,6 +95,14 @@ spec:
             - { name: POSTGRES_DATABASE, value: {{ .Values.postgres.database | quote }} }
             - { name: POSTGRES_USER, value: {{ .Values.postgres.username | quote }} }
             - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ include "sentinel-ai.postgresSecretName" . }}, key: {{ default "password" .Values.postgres.existingSecretKey | quote }} } } }
+            {{- end }}
+            {{- if or .Values.integrations.render.existingSecret .Values.integrations.render.deployHookUrl }}
+            - name: SENTINEL_RENDER_DEPLOY_HOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ai.renderSecretName" . }}
+                  key: {{ default "render-deploy-hook-url" .Values.integrations.render.existingSecretKey | quote }}
+                  optional: true
             {{- end }}
             {{- with .Values.api.extraEnv }}
             {{- toYaml . | nindent 12 }}

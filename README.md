@@ -247,6 +247,8 @@ Do not grant cluster-admin. Use the chart's namespace-scoped Role and begin with
 - [Complete System Test, Security & Production Report](PROJECT_SENTINEL_COMPLETE_TEST_REPORT.md)
 - [Local and production installation](docs/open-source-install.md)
 - [Cloud deployment guide (EKS, GKE, AKS, Docker Compose, CI/CD)](docs/cloud-deployment.md)
+- [Render free-tier Analyzer deployment](docs/render-free-deployment.md)
+- [Hackathon submission readiness checklist](docs/hackathon-submission-readiness.md)
 - [Generative AI diagnosis & evaluation](docs/genai-evaluation.md)
 - [Observability, SigNoz, and Grafana-style workflow](docs/observability-guide.md)
 - [Live ride-service demo and self-healing test](docs/ride-demo.md)

@@ -18,6 +18,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from .anomaly import resolve_blast_radius
@@ -32,6 +33,7 @@ HOW YOU REASON
 - Distinguish root causes from downstream symptoms. Use the service dependency blast radius to identify upstream vs downstream failures.
 - Compare the ranked deterministic root-cause candidates against the observed evidence. If the confidence gap between the top two candidates is below 0.15, actively compare them and override ONLY when concrete evidence favors another candidate.
 - Never invent metrics, pod names, deployments, commits, or log lines not present in the evidence.
+- CITE YOUR CLAIMS: every factual claim must reference the evidence IDs (ev-0001, ev-0002, ...) listed in <EVIDENCE_JSON>. Put the IDs you relied on in "evidence_ids". Any ID that does not exist is rejected and caps confidence at 0.5.
 - If telemetry is unavailable AND Kubernetes inspection is unavailable/empty AND the signal gives no actionable diagnostic detail, set "inconclusive": true and "recommended_action": "none" rather than guessing.
 - Choose "recommended_action" strictly from: "scale", "restart", "rollback", "none".
   * "rollback": CrashLoopBackOff, startup configuration fault, missing env var after deploy, ImagePullBackOff, or stuck readiness probe rollout.
@@ -49,6 +51,7 @@ Reply with valid JSON ONLY:
   "root_cause": "most probable root cause statement citing observed facts",
   "hypothesis": "1-2 sentence causal chain from root trigger to customer symptoms",
   "supporting_evidence": ["fact 1", "fact 2"],
+  "evidence_ids": ["ev-0001", "ev-0002"],
   "confidence": 0.0,
   "confidence_level": "high | medium | low | inconclusive",
   "affected_services": ["service-a", "service-b"],
@@ -87,6 +90,69 @@ class RootCauseCandidate:
 
 
 @dataclass(slots=True)
+class EvidenceRecord:
+    """A single, addressable piece of operational evidence (ev-0001, ev-0002, ...)."""
+
+    id: str
+    kind: str
+    source: str
+    query: str
+    result: str
+    ts: str
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "source": self.source,
+            "query": self.query,
+            "result": self.result,
+            "ts": self.ts,
+        }
+
+
+def build_evidence_registry(payload: dict[str, Any], ts: str) -> list[EvidenceRecord]:
+    """Turn the structured evidence payload into numbered, citable evidence records."""
+    records: list[EvidenceRecord] = []
+
+    def add(kind: str, source: str, query: str, result: Any) -> None:
+        records.append(
+            EvidenceRecord(
+                id=f"ev-{len(records) + 1:04d}",
+                kind=kind,
+                source=source,
+                query=query,
+                result=str(result)[:1200],
+                ts=ts,
+            )
+        )
+
+    metrics = payload.get("applicationMetrics", {})
+    add("metrics", str(metrics.get("source") or "telemetry"), "applicationMetrics", json.dumps(metrics, default=str))
+    for i, line in enumerate((payload.get("applicationLogs") or [])[:10]):
+        add("log", "application", f"applicationLogs[{i}]", line)
+    add(
+        "kubernetes",
+        "kubectl",
+        "kubernetesStateAndEvents",
+        json.dumps(payload.get("kubernetesStateAndEvents", {}), default=str),
+    )
+    for i, deploy in enumerate(payload.get("recentDeployments") or []):
+        add("deploy", "deployments", f"recentDeployments[{i}]", json.dumps(deploy, default=str))
+    add(
+        "topology",
+        "dependency-graph",
+        "dependencyTopology",
+        json.dumps(payload.get("dependencyTopology", {}), default=str),
+    )
+    for i, mcp in enumerate(payload.get("mcpContext") or []):
+        add("mcp", "signoz-mcp", f"mcpContext[{i}]", json.dumps(mcp, default=str))
+    for i, cand in enumerate(payload.get("rankedCandidates") or []):
+        add("candidate", "deterministic-ranker", f"rankedCandidates[{i}]", json.dumps(cand, default=str))
+    return records
+
+
+@dataclass(slots=True)
 class DiagnosisResult:
     root_cause: str
     confidence: float
@@ -117,6 +183,10 @@ class DiagnosisResult:
     estimated_cost_usd: float = 0.0
     fell_back_from: str | None = None
     fallback_reason: str | None = None
+    evidence: list[dict[str, object]] = field(default_factory=list)
+    evidence_ids: list[str] = field(default_factory=list)
+    unsupported_claims: list[str] = field(default_factory=list)
+    critique: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -155,6 +225,10 @@ class DiagnosisResult:
             "latencyMs": self.latency_ms,
             "fellBackFrom": self.fell_back_from,
             "fallbackReason": self.fallback_reason,
+            "evidence": self.evidence,
+            "evidenceIds": self.evidence_ids,
+            "unsupportedClaims": self.unsupported_claims,
+            "critique": self.critique,
         }
 
 
@@ -594,6 +668,29 @@ class DiagnosisEngine:
         )
         top = candidates[0]
         candidate_dicts = [c.as_dict() for c in candidates]
+        evidence_registry = build_evidence_registry(
+            {
+                "applicationMetrics": {
+                    "source": telemetry_source,
+                    "errorRatePercent": error_rate,
+                    "p95LatencyMs": p95_latency_ms,
+                    "cpuPercent": cpu_percent,
+                    "memoryPercent": memory_percent,
+                    "dbErrorRatePercent": db_error_rate,
+                    "traceCount": trace_count,
+                    "anomalies": anomalies or [],
+                },
+                "applicationLogs": (logs or [])[:25],
+                "kubernetesStateAndEvents": kubernetes,
+                "recentDeployments": recent_deploys or [],
+                "dependencyTopology": resolve_blast_radius(service),
+                "mcpContext": mcp_context or [],
+                "rankedCandidates": candidate_dicts,
+            },
+            ts=datetime.now(timezone.utc).isoformat(),
+        )
+        evidence_dicts = [r.as_dict() for r in evidence_registry]
+        valid_evidence_ids = {r.id for r in evidence_registry}
         blast = resolve_blast_radius(service)
         risk = _risk_for_action(top.recommended_action)
         verif_strategy = (
@@ -628,6 +725,8 @@ class DiagnosisEngine:
             candidates=candidate_dicts,
             confidence_gap=gap,
             overrode_prior=False,
+            evidence=evidence_dicts,
+            evidence_ids=[r.id for r in evidence_registry if r.kind in {"candidate", "metrics", "kubernetes"}][:6],
         )
 
         if not use_llm or not self.llm.is_configured:
@@ -659,6 +758,7 @@ class DiagnosisEngine:
             "remediationPolicy": policy,
             "confidenceGap": gap,
             "rankedCandidates": candidate_dicts,
+            "evidenceRegistry": evidence_dicts,
         }
 
         user_prompt = (
@@ -717,6 +817,24 @@ class DiagnosisEngine:
         cost_note = str(parsed.get("cost_optimization_note") or fallback_result.cost_optimization_note).strip()
         needs_more = bool(parsed.get("needs_more_evidence", False)) and iteration < 2
 
+        raw_ids = parsed.get("evidence_ids")
+        cited_ids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else []
+        unknown_ids = [i for i in cited_ids if i not in valid_evidence_ids]
+        unsupported_claims: list[str] = []
+        critique: str | None = None
+        if not cited_ids:
+            unsupported_claims.append("Diagnosis cited no evidence IDs.")
+            critique = "Citation validator: no evidence IDs cited; confidence capped at 0.5."
+            calibrated_conf = min(calibrated_conf, 0.5)
+        elif unknown_ids:
+            unsupported_claims.append(f"Unknown evidence IDs: {', '.join(unknown_ids)}")
+            critique = (
+                f"Citation validator rejected unknown evidence IDs ({', '.join(unknown_ids)}); "
+                "confidence capped at 0.5."
+            )
+            calibrated_conf = min(calibrated_conf, 0.5)
+        cited_ids = [i for i in cited_ids if i in valid_evidence_ids]
+
         overrode = action != top.recommended_action or (
             top.cause not in root_cause.lower()
             and not any(word in root_cause.lower() for word in top.summary.lower().split()[:3])
@@ -759,4 +877,8 @@ class DiagnosisEngine:
             estimated_cost_usd=response.estimated_cost_usd,
             fell_back_from=response.fell_back_from,
             fallback_reason=response.fallback_reason,
+            evidence=evidence_dicts,
+            evidence_ids=cited_ids,
+            unsupported_claims=unsupported_claims,
+            critique=critique,
         )

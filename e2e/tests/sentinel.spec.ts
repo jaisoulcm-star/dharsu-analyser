@@ -162,6 +162,75 @@ test.describe.serial("Live Kubernetes Dashboard Suite (TEST 01-12, 15-17, 20, 24
       }
     }
   });
+
+  test("TEST 26: AI Copilot Chat, Privacy Shield, Kill Switch, and Probe Registrar work cleanly", async ({ page }) => {
+    const errors = attachErrorCollector(page);
+    await page.goto(liveUrl, { waitUntil: "domcontentloaded" });
+    await expect(page.locator(".live-pill")).toContainText("Control plane live", { timeout: 15_000 });
+
+    // Kill switch toggle on topbar & restore cleanly
+    const ksBtn = page.locator("header .kill-switch-btn");
+    await ksBtn.click();
+    await expect(ksBtn).toContainText("Kill Switch: ON", { timeout: 10_000 });
+    await ksBtn.click();
+    await expect(ksBtn).toContainText("Kill Switch: OFF", { timeout: 10_000 });
+
+    // Privacy Shield in Agents & Audit view
+    await page.locator("aside nav").getByRole("button", { name: /Agents, Logs & Audit/i }).click();
+    await expect(page.locator("section.canvas")).toContainText("Privacy & Prompt-Injection Shield");
+    await page.getByRole("button", { name: "Test Safety Shield" }).click();
+    await expect(page.locator("section.canvas")).toContainText("[BLOCKED SUSPICIOUS LOG LINE", { timeout: 10_000 });
+
+    // Runtime AI Switcher in Config & Security
+    await page.locator("aside nav, .nav-bottom").getByRole("button", { name: /Config & Security/i }).first().click();
+    await expect(page.locator("section.canvas")).toContainText("Connect Gemini / OpenAI / Groq Key");
+
+    // Probe Registrar in Observability (and test Probe Now when active probe exists)
+    await page.locator("aside nav").getByRole("button", { name: /Observability & Map/i }).click();
+    await expect(page.locator("section.canvas")).toContainText("Active HTTP Endpoint Probes");
+    const probeNowBtn = page.getByRole("button", { name: "Probe Now" }).first();
+    if (await probeNowBtn.isVisible().catch(() => false)) {
+      await probeNowBtn.click();
+      await expect(page.locator(".toast")).toContainText(/Probed .*: HTTP \d+/, { timeout: 15_000 });
+    }
+
+    // AI Copilot Chat open + query + close
+    await page.getByRole("button", { name: "Open Sentinel AI Copilot" }).click();
+    await expect(page.getByRole("region", { name: "Sentinel AI Copilot" })).toBeVisible();
+    await page.getByRole("button", { name: "Show sanitized logs" }).click();
+    await expect(page.locator(".copilot-messages")).toContainText(/Latest sanitized logs|No recent logs/i, { timeout: 10_000 });
+    await page.getByRole("button", { name: "Close Copilot" }).click();
+    expect(errors).toEqual([]);
+  });
+
+  test("TEST 27: Render Deploy Hook panel validates safely without exposing query secrets", async ({ page }) => {
+    const errors = attachErrorCollector(page);
+    await page.goto(`${liveUrl}/#settings`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("header .live-pill")).toContainText("Control plane live", { timeout: 15_000 });
+    await expect(page.locator("section.canvas")).toContainText("Render Deploy Hook Integration & Testing", { timeout: 15_000 });
+
+    // Never expose plaintext ?key=<secret> in page HTML
+    const initialHtml = await page.locator("section.canvas").innerHTML();
+    expect(initialHtml).not.toMatch(/\?key=(?!REDACTED)[A-Za-z0-9_-]{4,}/);
+
+    const validateBtn = page.getByRole("button", { name: "Validate Hook (Dry Run)" });
+    const isAlreadyConfigured = await validateBtn.isEnabled();
+    if (isAlreadyConfigured) {
+      await validateBtn.click();
+      await expect(page.locator("section.canvas")).toContainText(/Dry-run validated|dry_run/i, { timeout: 10_000 });
+    } else {
+      await page.getByPlaceholder("https://api.render.com/deploy/srv-...?key=...").fill("https://api.render.com/deploy/srv-e2esynthetic99?key=e2eMockSecret00");
+      await page.getByRole("button", { name: "Save Hook URL" }).click();
+      await expect(page.locator("section.canvas")).toContainText("srv-e2esynthetic99", { timeout: 10_000 });
+      await expect(page.locator("section.canvas")).toContainText("?key=REDACTED");
+      await expect(page.locator("section.canvas")).not.toContainText("e2eMockSecret00");
+      await validateBtn.click();
+      await expect(page.locator("section.canvas")).toContainText(/Dry-run validated|dry_run/i, { timeout: 10_000 });
+      await page.getByRole("button", { name: "Clear Runtime Hook" }).click();
+      await expect(page.locator("section.canvas")).toContainText("NOT CONFIGURED", { timeout: 10_000 });
+    }
+    expect(errors).toEqual([]);
+  });
 });
 
 test.describe.serial("Hardened Auth, RBAC, Approvals, Empty State & Error Handling (TEST 13, 14, 18, 19, 21, 22, 23)", () => {
